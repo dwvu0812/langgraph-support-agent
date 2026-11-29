@@ -1,0 +1,91 @@
+"""API: tickets, multi-turn chat, threads, health, catalog."""
+
+import uuid
+
+
+def test_health(api_client):
+    resp = api_client.get("/health")
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "ok"
+    assert resp.json()["mode"] == "keyword"
+
+
+def test_ready_reports_degraded_without_key(api_client):
+    resp = api_client.get("/ready")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "degraded"  # keyword fallback, no Gemini key
+    assert body["retrieval_available"] is True
+
+
+def test_create_ticket_order(api_client):
+    resp = api_client.post("/tickets", json={"ticket": "Where is my order #1002?"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["intent"] == "order_status"
+    assert body["order"]["id"] == "1002"
+    assert "shipped" in body["reply"]
+    assert body["verified"] is True
+    assert body["escalated"] is False
+    assert body["thread_id"]
+
+
+def test_create_ticket_blank_is_422(api_client):
+    assert api_client.post("/tickets", json={"ticket": "   "}).status_code == 422
+    assert api_client.post("/tickets", json={}).status_code == 422
+
+
+def test_chat_follow_up_uses_memory(api_client):
+    first = api_client.post("/tickets", json={"ticket": "Where is my order #1002?"})
+    thread_id = first.json()["thread_id"]
+    second = api_client.post(
+        "/chat", json={"thread_id": thread_id, "message": "What's the tracking number?"}
+    )
+    assert second.status_code == 200
+    assert "784512369014" in second.json()["reply"]
+
+
+def test_chat_unknown_thread_is_404(api_client):
+    resp = api_client.post(
+        "/chat", json={"thread_id": str(uuid.uuid4()), "message": "hello"}
+    )
+    assert resp.status_code == 404
+
+
+def test_thread_history_endpoint(api_client):
+    first = api_client.post("/tickets", json={"ticket": "Where is my order #1002?"})
+    thread_id = first.json()["thread_id"]
+    api_client.post("/chat", json={"thread_id": thread_id, "message": "Thanks!"})
+    resp = api_client.get(f"/threads/{thread_id}")
+    assert resp.status_code == 200
+    messages = resp.json()["messages"]
+    assert len(messages) == 4
+    assert messages[0]["content"] == "Where is my order #1002?"
+
+
+def test_thread_history_unknown_is_404(api_client):
+    assert api_client.get(f"/threads/{uuid.uuid4()}").status_code == 404
+
+
+def test_escalation_via_api(api_client):
+    resp = api_client.post(
+        "/tickets",
+        json={"ticket": "This is the third time my order arrived damaged. I want a manager now."},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["escalated"] is True
+    assert body["handoff"] is not None
+    assert body["handoff"]["urgency"] == "high"
+
+
+def test_get_order(api_client):
+    assert api_client.get("/orders/1002").status_code == 200
+    assert api_client.get("/orders/1002").json()["status"] == "shipped"
+    assert api_client.get("/orders/9999").status_code == 404
+
+
+def test_list_products(api_client):
+    resp = api_client.get("/products")
+    assert resp.status_code == 200
+    assert len(resp.json()) == 30
