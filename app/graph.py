@@ -1,0 +1,351 @@
+"""The LangGraph agent: triage -> tools -> draft -> verify -> (retry).
+
+Nodes (7):
+    triage          LLM structured output: intent + urgency + order id.
+    lookup_order    deterministic order lookup (tool, no LLM).
+    retrieve_policy deterministic BM25 retrieval over docs/ (tool, no LLM).
+    draft_reply     LLM reply with tools bound (ReAct loop via ToolNode).
+    tools           LangGraph ToolNode: executes the LLM's tool calls.
+    verify_reply    deterministic checks on the draft (retry on failure).
+    escalate        human handoff for angry / high-urgency tickets.
+
+Conditional edges:
+    triage        -> escalate | lookup_order | retrieve_policy | draft_reply
+    draft_reply   -> tools (when the LLM called a tool) | verify_reply
+    verify_reply  -> draft_reply (retry, max 2) | END
+
+Memory: the graph is compiled with a checkpointer (SQLite in
+production, in-memory in tests). Every turn is keyed by ``thread_id``,
+so a follow-up in the same thread sees the full conversation history
+and the order the customer asked about before — that is the proof the
+agent remembers across turns.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, cast
+
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langgraph.graph import END, START, StateGraph
+from langgraph.prebuilt import ToolNode
+
+from .llm import AgentLLM, extract_text
+from .retriever import BM25Retriever
+from .shopdata import ShopData, extract_order_id, order_summary_text
+from .state import AgentState, PolicySnippet
+
+MAX_DRAFT_RETRIES = 2
+
+# Words the draft must contain to prove it stated the order status.
+_STATUS_WORDS: dict[str, list[str]] = {
+    "processing": ["processing", "prepared", "preparing"],
+    "shipped": ["shipped"],
+    "out_for_delivery": ["out for delivery", "out-for-delivery"],
+    "delivered": ["delivered"],
+    "cancelled": ["cancelled", "canceled"],
+}
+
+# Phrases that count as a polite refusal for out-of-scope questions.
+# "does not cover" is here because Gemini's natural refusal is "The
+# provided context does not cover whether we accept Bitcoin" — without
+# it the verify node rejected a correct refusal and retried twice.
+_REFUSAL_MARKERS = (
+    "don't know",
+    "do not know",
+    "don't have information",
+    "do not have information",
+    "don't have that information",
+    "do not have that information",
+    "not sure",
+    "can't help",
+    "cannot help",
+    # The live model refuses out-of-scope tickets in its own words
+    # ("I cannot answer that question…", "I cannot book flights") —
+    # the verifier must recognise those as refusals, not failed drafts.
+    "cannot answer",
+    "can't answer",
+    "cannot book",
+    "not covered",
+    "does not cover",
+    "doesn't cover",
+    "outside what i can help",
+)
+
+_TRACKING_RE = re.compile(r"\d{10,}")
+
+
+def build_graph(llm: AgentLLM, tools: list, shop: ShopData, retriever: BM25Retriever, checkpointer: Any = None):
+    """Assemble the graph. ``llm`` follows the :class:`AgentLLM`
+    protocol, so tests can pass a stub and production passes Gemini."""
+
+    # -- nodes ---------------------------------------------------------
+
+    def triage_node(state: AgentState) -> dict[str, Any]:
+        history = state.get("messages", [])[:-1]  # everything before this ticket
+        result = llm.triage(state["ticket"], history)
+        return {
+            "intent": result.intent,
+            "urgency": result.urgency,
+            "order_id": result.order_id,
+            "route": f"triage:{result.intent}/{result.urgency}",
+        }
+
+    def lookup_order_node(state: AgentState) -> dict[str, Any]:
+        order_id = state.get("order_id") or extract_order_id(state["ticket"])
+        order = shop.get_order(order_id) if order_id else None
+        return {"order": order, "order_id": order_id, "route": "lookup_order"}
+
+    # Intent-aware query expansion: the node knows WHY it is
+    # retrieving, the raw ticket text does not always say it. A
+    # return question ("Can I return a jacket...?") is dominated by
+    # the rare noun ("jacket" pulls the product catalog above the
+    # returns policy); adding the intent terms re-weights the query
+    # toward the policy that answers it. This is query rewriting,
+    # the standard fix for sparse retrieval on short queries — the
+    # sibling repo covers the dense (embedding) leg instead.
+    _INTENT_TERMS = {"return_refund": "return refund policy"}
+
+    # Pronouns that mark a follow-up referring to something said
+    # before ("What sizes does it come in?"). Only with one of these
+    # — and only when the ticket itself names no product — is the
+    # product from the conversation history added to the query.
+    # Without it, a follow-up retrieves generic size advice instead
+    # of the product the customer is asking about (the order-number
+    # case already worked this way via triage; products did not).
+    _FOLLOWUP_REFS = (" it ", " that ", " this ", " those ", " them ")
+
+    def retrieve_policy_node(state: AgentState) -> dict[str, Any]:
+        query = state["ticket"]
+        extra = _INTENT_TERMS.get(state.get("intent", ""), "")
+        if extra:
+            query = f"{query} {extra}"
+        if not shop.find_products(state["ticket"]):
+            history = [
+                m
+                for m in state.get("messages", [])[:-1]
+                if isinstance(m, HumanMessage)
+            ]
+            history_text = " ".join(extract_text(m.content) for m in history)
+            prior = shop.find_products(history_text)
+            ticket_padded = f" {state['ticket'].lower()} "
+            if prior and any(ref in ticket_padded for ref in _FOLLOWUP_REFS):
+                query = f"{query} {prior[0]['name']}"
+        snippets = retriever.search(query, top_k=3)
+        return {"policy_snippets": snippets, "route": "retrieve_policy"}
+
+    # Sources the draft LLM fetched itself through the ReAct loop
+    # (search_policy tool output, "[docs/x.md chunk N]\n<text>").
+    # These are real citations too, but they only live in the tool
+    # messages — fold them into policy_snippets so the API response
+    # and the eval see the same citation list as the reply text.
+    _TOOL_SNIPPET_RE = re.compile(r"\[([^\]]+\.md) chunk (\d+)\]\n")
+
+    def _tool_snippets(messages: list) -> list[PolicySnippet]:
+        out: list[PolicySnippet] = []
+        for message in messages:
+            if not isinstance(message, ToolMessage):
+                continue
+            text = extract_text(message.content)
+            for match in _TOOL_SNIPPET_RE.finditer(text):
+                start = match.end()
+                nxt = _TOOL_SNIPPET_RE.search(text, start)
+                out.append(
+                    {
+                        "source": match.group(1),
+                        "chunk": int(match.group(2)),
+                        "text": text[start : nxt.start() if nxt else len(text)].strip(),
+                        "score": 0.0,
+                    }
+                )
+        return out
+
+    def _append_citations(text: str, state: AgentState) -> str:
+        """Citations are a system property, not something the LLM must
+        remember: append every source the reply was built from
+        (order record + retrieved passages) that is not already cited."""
+        tags: list[str] = []
+        order = state.get("order")
+        if order is not None:
+            tags.append(f"orders/{order['id']}")
+        tags.extend(s["source"] for s in state.get("policy_snippets", []))
+        seen: list[str] = []
+        for tag in tags:
+            if tag not in seen:
+                seen.append(tag)
+        missing = [f"[{t}]" for t in seen if f"[{t}]" not in text]
+        return text + (" " + " ".join(missing) if missing else "")
+
+    def draft_node(state: AgentState) -> dict[str, Any]:
+        result = llm.draft(state)
+        text = extract_text(result.content)
+        # Merge tool-fetched passages into the citation list, then
+        # cite everything the reply was built from, deterministically.
+        # Exception: an out-of-scope refusal is built from NO source —
+        # the passages the LLM fetched while looking (e.g. a warranty
+        # chunk that happens to contain "accept" for a Bitcoin
+        # question) do not support the refusal, so citing them would
+        # mislead. Refusals carry no citations, in both modes.
+        snippets = list(state.get("policy_snippets") or [])
+        if state.get("intent") != "out_of_scope":
+            have = {(s["source"], s["chunk"]) for s in snippets}
+            for s in _tool_snippets(state.get("messages", [])):
+                if (s["source"], s["chunk"]) not in have:
+                    snippets.append(s)
+                    have.add((s["source"], s["chunk"]))
+            state_with_snippets = cast(
+                AgentState, dict(state, policy_snippets=snippets)
+            )
+            text = _append_citations(text, state_with_snippets)
+        else:
+            snippets = []
+        cited = AIMessage(
+            content=text,
+            tool_calls=getattr(result, "tool_calls", None) or [],
+        )
+        return {"draft": text, "messages": [cited], "policy_snippets": snippets}
+
+    def verify_node(state: AgentState) -> dict[str, Any]:
+        draft = state.get("draft", "") or ""
+        issues: list[str] = []
+        order = state.get("order")
+        if order is not None:
+            if str(order["id"]) not in draft:
+                issues.append(f"draft does not mention order #{order['id']}")
+            status_words = _STATUS_WORDS.get(order.get("status", ""), [order.get("status", "")])
+            if not any(w in draft.lower() for w in status_words):
+                issues.append(
+                    f"draft does not state the order status '{order.get('status')}'"
+                )
+            tracking = order.get("tracking_number")
+            for number in _TRACKING_RE.findall(draft):
+                if tracking and number != str(tracking):
+                    issues.append(
+                        f"draft contains tracking number {number}, but the "
+                        f"real one is {tracking}"
+                    )
+                elif not tracking:
+                    issues.append(
+                        f"draft contains a tracking number {number}, but "
+                        "this order has no tracking number"
+                    )
+        if state.get("intent") == "out_of_scope" and not any(
+            m in draft.lower() for m in _REFUSAL_MARKERS
+        ):
+            issues.append(
+                "draft does not refuse or redirect an out-of-scope question"
+            )
+        if not draft.strip():
+            issues.append("draft is empty")
+        failed_before = state.get("retries", 0)
+        return {
+            "verification": {"passed": not issues, "issues": issues},
+            "retries": failed_before + (0 if not issues else 1),
+            "route": f"verify:{'pass' if not issues else 'fail'}",
+        }
+
+    def escalate_node(state: AgentState) -> dict[str, Any]:
+        order = state.get("order")
+        handoff = {
+            "intent": state.get("intent"),
+            "urgency": state.get("urgency"),
+            "order_id": state.get("order_id"),
+            "order_summary": order_summary_text(order) if order else None,
+            "policy_sources": [s["source"] for s in state.get("policy_snippets", [])],
+            "reason": "High urgency or complaint — needs a human.",
+        }
+        reply = (
+            "Thanks for flagging this — I've passed your case to a human "
+            "agent with the full context, including your order details. "
+            "If this is urgent, contact Cotopaxi through the contact "
+            "form on cotopaxi.com."
+        )
+        return {"escalated": True, "handoff": handoff, "draft": reply}
+
+    # -- routers (conditional edges) ------------------------------------
+
+    def route_after_triage(state: AgentState) -> str:
+        if state.get("urgency") == "high" or state.get("intent") == "complaint":
+            return "escalate"
+        if state.get("intent") == "order_status":
+            return "lookup_order"
+        if state.get("intent") in ("return_refund", "product_question"):
+            return "retrieve_policy"
+        return "draft_reply"
+
+    def route_after_draft(state: AgentState) -> str:
+        messages = state.get("messages", [])
+        last = messages[-1] if messages else None
+        if isinstance(last, AIMessage) and getattr(last, "tool_calls", None):
+            return "tools"
+        return "verify_reply"
+
+    def route_after_verify(state: AgentState) -> str:
+        verification = state.get("verification", {})
+        if verification.get("passed"):
+            return END
+        if state.get("retries", 0) < MAX_DRAFT_RETRIES:
+            return "draft_reply"
+        return END
+
+    # -- assembly -------------------------------------------------------
+
+    builder = StateGraph(AgentState)
+    builder.add_node("triage", triage_node)
+    builder.add_node("lookup_order", lookup_order_node)
+    builder.add_node("retrieve_policy", retrieve_policy_node)
+    builder.add_node("draft_reply", draft_node)
+    builder.add_node("tools", ToolNode(tools))
+    builder.add_node("verify_reply", verify_node)
+    builder.add_node("escalate", escalate_node)
+
+    builder.add_edge(START, "triage")
+    builder.add_conditional_edges("triage", route_after_triage)
+    builder.add_edge("lookup_order", "draft_reply")
+    builder.add_edge("retrieve_policy", "draft_reply")
+    builder.add_conditional_edges("draft_reply", route_after_draft)
+    builder.add_edge("tools", "draft_reply")
+    builder.add_conditional_edges("verify_reply", route_after_verify)
+    builder.add_edge("escalate", END)
+
+    return builder.compile(checkpointer=checkpointer)
+
+
+def initial_state(ticket: str) -> dict[str, Any]:
+    """Full initial state for one turn. Every key is set explicitly so
+    a fresh thread never inherits a stale value from a previous turn."""
+    return {
+        "messages": [HumanMessage(content=ticket)],
+        "ticket": ticket,
+        "intent": "",
+        "urgency": "normal",
+        "order_id": None,
+        "order": None,
+        "policy_snippets": [],
+        "draft": "",
+        "verification": {},
+        "retries": 0,
+        "escalated": False,
+        "handoff": None,
+        "route": "",
+    }
+
+
+def run_ticket(graph: Any, ticket: str, thread_id: str) -> dict[str, Any]:
+    """Run one turn of the agent on ``thread_id`` and return the final
+    state. Same ``thread_id`` = same conversation = memory."""
+    config = {"configurable": {"thread_id": thread_id}}
+    return graph.invoke(initial_state(ticket), config=config)
+
+
+def get_thread_messages(graph: Any, thread_id: str) -> list[dict[str, str]]:
+    """Conversation history for a thread, as plain dicts."""
+    config = {"configurable": {"thread_id": thread_id}}
+    snapshot = graph.get_state(config)
+    if not snapshot.values:
+        return []
+    out: list[dict[str, str]] = []
+    for message in snapshot.values.get("messages", []):
+        role = "assistant" if isinstance(message, AIMessage) else "user"
+        out.append({"role": role, "content": extract_text(message.content)})
+    return out

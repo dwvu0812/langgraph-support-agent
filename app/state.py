@@ -1,0 +1,87 @@
+"""Shared state for the support-ticket triage agent.
+
+The graph is a LangGraph ``StateGraph`` over :class:`AgentState`. Every
+node reads what it needs from the state and returns a partial update;
+LangGraph merges the updates. ``messages`` uses the ``add_messages``
+reducer, so the conversation history accumulates across turns and is
+persisted by the checkpointer — that is the agent's memory.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Literal
+
+from langchain_core.messages import BaseMessage
+from langgraph.graph.message import add_messages
+from pydantic import BaseModel, Field
+from typing_extensions import TypedDict
+
+# The five things a support ticket can be. Triage must pick exactly one.
+INTENTS = (
+    "order_status",
+    "return_refund",
+    "product_question",
+    "complaint",
+    "out_of_scope",
+)
+
+URGENCIES = ("low", "normal", "high")
+
+
+class TriageResult(BaseModel):
+    """Structured output of the triage node.
+
+    The LLM answers with this schema (never free text), so routing is a
+    deterministic function of these three fields — see ``graph.py``.
+    """
+
+    intent: Literal[
+        "order_status",
+        "return_refund",
+        "product_question",
+        "complaint",
+        "out_of_scope",
+    ] = Field(description="What the customer is asking about.")
+    urgency: Literal["low", "normal", "high"] = Field(
+        description="'high' when the customer is angry, threatening a "
+        "chargeback, or asking for a manager."
+    )
+    order_id: str | None = Field(
+        default=None,
+        description="Order number mentioned in the ticket or the recent "
+        "conversation history, e.g. '1002'. Null when there is none.",
+    )
+    reason: str = Field(description="One sentence: why this intent.")
+
+
+class PolicySnippet(TypedDict):
+    source: str
+    chunk: int
+    text: str
+    score: float
+
+
+class AgentState(TypedDict, total=False):
+    """Everything the graph knows while handling one ticket/turn."""
+
+    messages: Annotated[list[BaseMessage], add_messages]
+    ticket: str
+    intent: str
+    urgency: str
+    order_id: str | None
+    # The order record from the deterministic lookup (never from the LLM).
+    order: dict[str, Any] | None
+    # Policy chunks retrieved for this turn (BM25 over docs/).
+    policy_snippets: list[PolicySnippet]
+    # The reply the customer gets.
+    draft: str
+    # Result of the deterministic verification node.
+    verification: dict[str, Any]
+    # How many times the draft failed verification and was retried.
+    retries: int
+    # True when the ticket was handed to a human.
+    escalated: bool
+    # Human handoff summary, only when escalated.
+    handoff: dict[str, Any] | None
+    # Last routing decision, for observability (e.g. "triage:order_status").
+    route: str
