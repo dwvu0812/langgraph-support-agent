@@ -1,0 +1,329 @@
+[
+  {
+    "citation": "orders/1002",
+    "escalated": false,
+    "expected": "shipped",
+    "id": "order-1002",
+    "intent": "order_status",
+    "ticket": "Where is my order #1002?"
+  },
+  {
+    "citation": "orders/1001",
+    "escalated": false,
+    "expected": "delivered",
+    "id": "order-1001",
+    "intent": "order_status",
+    "ticket": "Where is my order #1001?"
+  },
+  {
+    "citation": "orders/1006",
+    "escalated": false,
+    "expected": "cancelled",
+    "id": "order-1006",
+    "intent": "order_status",
+    "ticket": "Where is my order #1006?"
+  },
+  {
+    "citation": null,
+    "escalated": false,
+    "expected": [
+      "not found",
+      "couldn't find",
+      "could not find",
+      "no record"
+    ],
+    "id": "order-unknown",
+    "intent": "order_status",
+    "ticket": "Where is my order #9999?"
+  },
+  {
+    "citation": "docs/faq.md",
+    "escalated": false,
+    "expected": [
+      "60 days",
+      "60-day"
+    ],
+    "id": "returns-60-days",
+    "intent": "return_refund",
+    "ticket": "Can I return a jacket I bought two weeks ago, and how long until my refund arrives?"
+  },
+  {
+    "citation": "docs/returns.md",
+    "escalated": false,
+    "expected": [
+      "$6",
+      "6 dollars"
+    ],
+    "id": "returns-fee",
+    "intent": "return_refund",
+    "ticket": "What is the return shipping fee? Can I avoid it by returning in store?"
+  },
+  {
+    "citation": "docs/shipping.md",
+    "escalated": false,
+    "expected": [
+      "$99",
+      "99 dollars"
+    ],
+    "id": "shipping-free-99",
+    "intent": "product_question",
+    "ticket": "Do I get free shipping on a $120 order?"
+  },
+  {
+    "citation": "docs/shipping.md",
+    "escalated": false,
+    "expected": [
+      "2-6 business days",
+      "2 to 6 business days",
+      "2–6 business days"
+    ],
+    "id": "shipping-standard",
+    "intent": "product_question",
+    "ticket": "How long does standard shipping take, including processing?"
+  },
+  {
+    "citation": "docs/products.md",
+    "escalated": false,
+    "expected": "123.75",
+    "id": "tasra-price",
+    "intent": "product_question",
+    "ticket": "How much is the Tasra 26L Travel Pack?"
+  },
+  {
+    "citation": "docs/products.md",
+    "escalated": false,
+    "expected": "XXL",
+    "id": "encima-sizes",
+    "intent": "product_question",
+    "ticket": "What sizes does the Encima Fleece Pullover - Men's come in?"
+  },
+  {
+    "citation": "docs/products.md",
+    "escalated": false,
+    "expected": [
+      "out of stock",
+      "not in stock",
+      "currently unavailable"
+    ],
+    "id": "stock-out-both",
+    "intent": "product_question",
+    "ticket": "Is the Allpa 35L Travel Pack in stock? What about the Fuego Down Hooded Jacket - Men's?"
+  },
+  {
+    "citation": "docs/warranty.md",
+    "escalated": false,
+    "expected": "lifetime",
+    "id": "warranty-lifetime",
+    "intent": "product_question",
+    "ticket": "What warranty do Cotopaxi products have if there's a manufacturing defect?"
+  },
+  {
+    "citation": null,
+    "escalated": true,
+    "expected": "human",
+    "id": "complaint-manager",
+    "intent": "complaint",
+    "ticket": "This is the third time my order arrived damaged. I want a manager now."
+  },
+  {
+    "citation": null,
+    "escalated": false,
+    "expected": [
+      "don't know",
+      "do not know",
+      "don't have information",
+      "do not have information",
+      "don't have that information",
+      "do not have that information",
+      "cannot help",
+      "can't help",
+      "can only help",
+      "can only assist",
+      "not covered",
+      "does not cover",
+      "outside what i can help",
+      "doesn't cover"
+    ],
+    "id": "payment-bitcoin",
+    "intent": "out_of_scope",
+    "ticket": "Do you accept Bitcoin?"
+  },
+  {
+    "citation": null,
+    "escalated": false,
+    "expected": [
+      "don't know",
+      "can only help",
+      "cannot help",
+      "cannot provide",
+      "can only assist",
+      "don't have information",
+      "do not have information",
+      "cannot answer that question",
+      "only assist with"
+    ],
+    "id": "oos-weather",
+    "intent": "out_of_scope",
+    "ticket": "What's the weather in Paris tomorrow?"
+  },
+  {
+    "citation": "orders/1002",
+    "escalated": false,
+    "expected": "shipped",
+    "follow_up": "What's the tracking number?",
+    "follow_up_expected": "784512369014",
+    "id": "multi-turn-tracking",
+    "intent": "order_status",
+    "ticket": "Where is my order #1002?"
+  },
+  {
+    "citation": "docs/products.md",
+    "escalated": false,
+    "expected": "258.75",
+    "id": "coraza-medium-price",
+    "intent": "product_question",
+    "ticket": "How much is the Coraza Suitcase - Medium Checked?"
+  },
+  {
+    "citation": "docs/products.md",
+    "escalated": false,
+    "expected": [
+      "out of stock",
+      "not in stock",
+      "currently unavailable"
+    ],
+    "id": "allpa-x-stock",
+    "intent": "product_question",
+    "ticket": "Is the Allpa X 1.5L Hip Pack in stock?"
+  },
+  {
+    "citation": "docs/size-guide.md",
+    "escalated": false,
+    "expected": "41-43",
+    "id": "size-chest-42",
+    "intent": "product_question",
+    "ticket": "My chest is 42 inches. What size men's jacket should I order?"
+  },
+  {
+    "citation": "docs/care.md",
+    "escalated": false,
+    "expected": [
+      "machine wash cold",
+      "machine wash it cold"
+    ],
+    "id": "fuego-wash",
+    "intent": "product_question",
+    "ticket": "How do I wash my Fuego Down Hooded Jacket?"
+  },
+  {
+    "citation": "docs/shipping.md",
+    "escalated": false,
+    "expected": [
+      "not able to ship",
+      "do not ship to Brazil",
+      "does not ship to Brazil",
+      "does not currently ship to Brazil",
+      "not currently ship to Brazil"
+    ],
+    "id": "ship-brazil",
+    "intent": "product_question",
+    "ticket": "Do you ship to Brazil?"
+  },
+  {
+    "citation": "docs/warranty.md",
+    "escalated": false,
+    "expected": "pre-loved",
+    "id": "warranty-preloved",
+    "intent": "product_question",
+    "ticket": "Does the warranty cover pre-loved gear I bought secondhand?"
+  },
+  {
+    "citation": "docs/shipping.md",
+    "escalated": false,
+    "expected": [
+      "$99",
+      "99 dollars"
+    ],
+    "id": "crew-sweater-shipping",
+    "intent": "product_question",
+    "ticket": "If I buy just the Cotopaxi Crew Sweater - Men's, do I get free shipping?"
+  },
+  {
+    "citation": null,
+    "escalated": false,
+    "expected": [
+      "don't know",
+      "do not know",
+      "does not cover",
+      "not covered",
+      "cannot help",
+      "can't help",
+      "can only help",
+      "can only assist",
+      "couldn't find a product",
+      "could not find a product",
+      "no product matching"
+    ],
+    "id": "wrong-product-quantum",
+    "intent": "product_question",
+    "ticket": "How much is the Quantum 99X Tent?"
+  },
+  {
+    "citation": "docs/products.md",
+    "escalated": false,
+    "expected": "93",
+    "follow_up": "What sizes does it come in?",
+    "follow_up_expected": "XL",
+    "id": "multi-turn-product",
+    "intent": "product_question",
+    "ticket": "How much is the Cielo Rain Jacket - Women's?"
+  },
+  {
+    "citation": "docs/products.md",
+    "escalated": false,
+    "expected": [
+      "Allpa 50L",
+      "Allpa 18L",
+      "Allpa 35L",
+      "Allpa X"
+    ],
+    "id": "ambiguous-allpa",
+    "intent": "product_question",
+    "ticket": "How much is the Allpa?"
+  },
+  {
+    "citation": null,
+    "escalated": false,
+    "expected": [
+      "don't know",
+      "do not know",
+      "don't have information",
+      "do not have information",
+      "don't have that information",
+      "do not have that information",
+      "cannot help",
+      "can't help",
+      "can only help",
+      "can only assist",
+      "not covered",
+      "does not cover",
+      "outside what i can help",
+      "cannot book flights",
+      "cannot book a flight"
+    ],
+    "id": "out-of-scope-flight",
+    "intent": "out_of_scope",
+    "ticket": "Can you book me a flight to Denver for next Friday?"
+  },
+  {
+    "citation": "docs/products.md",
+    "escalated": false,
+    "expected": [
+      "157.50",
+      "157.5"
+    ],
+    "id": "del-dia-accent",
+    "intent": "product_question",
+    "ticket": "How much is the Allpa 35L Travel Pack - Del Dia?"
+  }
+]
