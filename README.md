@@ -1,0 +1,317 @@
+# langgraph-support-agent
+
+A LangGraph agent that triages customer-support tickets, looks up orders,
+checks policy documents, and drafts (or escalates) replies — with tools,
+conditional routing, deterministic verification, and memory across turns.
+
+It is the third project in a portfolio built from **real job postings**, not
+from a tutorial. The shop is **Cotopaxi** (https://www.cotopaxi.com): the
+product catalog (30 products) and the policy docs (returns, shipping,
+warranty, FAQ, size guide, product care) are **real data, fetched
+2026-11-28 from Cotopaxi's public storefront** — the same real-data
+package as
+[shopify-support-agent](https://github.com/dwvu0812/shopify-support-agent).
+This repo proves the **agentic** half: multi-step reasoning, tool use,
+routing, and state. The RAG half (embeddings, Chroma, citations) lives in
+[vietnamese-rag-chatbot](https://github.com/dwvu0812/vietnamese-rag-chatbot).
+
+> **What is real, what is still test.** Products + policies are real
+> Cotopaxi data (fetched 2026-11-28, 30 products, 27 in stock; source
+> and raw fetches in `data/real-source/`). **Orders are TEST orders
+> only** — real Cotopaxi products at real prices, but fictional
+> customers, dates, carriers and tracking numbers (every order carries
+> `"test_order": true`). There is **no live Shopify connection**:
+> order lookup runs against `data/orders.json`. Orders only become
+> real via the Admin API dev-store path documented in the shopify
+> repo's `REAL-DATA.md`. Never claim a live Shopify connection.
+
+## Why this exists (real requirements, not a toy)
+
+From the job briefs of 26–28 Nov 2026 (LinkedIn + Upwork, full text in the
+project notes):
+
+| Requirement | Where it appears | Proved here by |
+| --- | --- | --- |
+| **LangGraph** (required, not nice-to-have) | Xpert Development Full-Stack AI Engineer; Lead AI Solutions Engineer (Upwork); Senior RAG Engineer (Upwork); Shopify RAG chatbot (Upwork, $500); NVIDIA AI PoC (Upwork) | The whole repo — `StateGraph`, nodes, conditional edges, checkpointer |
+| Multi-step agent with tool calling | Senior RAG Engineer; Lead AI Solutions Engineer | `draft_reply` binds 3 tools, ReAct loop via `ToolNode` |
+| RAG with citations | Xpert; Lead AI Solutions; Shopify $500 | BM25 retrieval over `docs/` + deterministic citation tags |
+| Evals with measured numbers | Concurrences Junior AI Full-Stack (eval focus) | `scripts/eval.py`, 28 tickets, see below |
+| FastAPI + Docker + CI | Senior RAG Engineer; NVIDIA PoC | `main.py`, `Dockerfile`, `.github/workflows/ci.yml` |
+| LLM streaming / structured output | Lead AI Solutions; Senior RAG | Structured-output triage (`TriageResult`); streaming is a Next step, not v1 |
+| MCP server | Senior RAG Engineer | **Not in v1** — listed under Next steps |
+
+## How it works
+
+```
+ticket ──► triage ──┬──► lookup_order ──────┐
+                    ├──► retrieve_policy ───┤
+                    ├──► escalate (high urgency / complaint)
+                    └──► draft_reply ──► tools (if the LLM called one)
+                              │                  │
+                              └────► verify_reply ──► draft_reply (retry, max 2)
+                                                     └──► END (reply or handoff)
+```
+
+**7 nodes, each with a reason to exist:**
+
+| Node | What it does | Why it is a node (not a function call) |
+| --- | --- | --- |
+| `triage` | LLM structured output → intent / urgency / order id (`TriageResult` Pydantic schema, never free text) | Routing decisions must be typed and testable |
+| `lookup_order` | Deterministic order lookup from `data/orders.json` | Facts come from data, never from the model — the model cannot invent a tracking number |
+| `retrieve_policy` | Deterministic BM25 over `docs/` + intent-aware query expansion (see below) | Same reason: retrieval is owned by the system, not the LLM |
+| `draft_reply` | LLM reply with 3 tools bound (ReAct loop) | The only node allowed to write prose |
+| `tools` | LangGraph `ToolNode` — executes the LLM's tool calls | Standard ReAct; the LLM re-checks facts it is missing |
+| `verify_reply` | Deterministic checks: order id + status present, no invented tracking number, out-of-scope questions refused, draft non-empty | A second LLM call cannot be trusted to check the first — checks are code |
+| `escalate` | Human handoff with full context (intent, urgency, order summary, policy sources) | Angry customers get a human, with the context attached |
+
+**Conditional edges:** triage → escalate / lookup_order / retrieve_policy /
+draft_reply; draft_reply → tools (tool calls present) / verify_reply;
+verify_reply → draft_reply (retry) / END.
+
+**Memory:** compiled with a checkpointer — `SqliteSaver` (`threads.db`) in
+production, in-memory in tests. Every turn is keyed by `thread_id`, so a
+follow-up ("What's the tracking number?") resolves the order from the
+earlier turn instead of asking for the number again. Verified by
+`test_memory_across_turns_same_thread`,
+`test_memory_survives_a_new_graph_instance`, and the multi-turn eval case.
+
+**Tools (all deterministic):** `lookup_order`, `search_policy` (BM25),
+`get_product_info`. The graph calls the first two from the triage result;
+the draft LLM can call any of the three again when it needs a fact the
+pre-fetch did not cover.
+
+**Retrieval design (honest note):** sparse BM25, not embeddings — the
+dense leg is already proved by the sibling RAG repo. Things worth
+knowing:
+
+- *Intent-aware query expansion:* the retrieve node knows *why* it is
+  retrieving. A return question ("Can I return a jacket…?") is dominated
+  by the rare noun ("jacket" pulls the product catalog above the returns
+  policy), so the node appends "return refund policy" for `return_refund`
+  tickets. That is query rewriting, the standard fix for sparse retrieval
+  on short queries.
+- *History-aware expansion:* a follow-up naming no product ("What sizes
+  does it come in?") borrows the product named in earlier turns, so the
+  retrieval query carries the product with the pronoun. Orders already
+  worked across turns via triage; products did not, until this fix.
+- *Exact product names rank first:* `find_products` prefers an exact
+  full-name match over short-name matches — "Coraza Suitcase - Medium
+  Checked" used to lose to the Carry On, which the catalog lists first.
+- *Accents are folded at tokenization:* "Del Dia" matches "Del Día"
+  (customers type product names without diacritics). One hard limit
+  remains: "Del Día" is a whole product line, so a query naming it
+  matches the 50L, 18L and Tasra Del Día products as well as the 35L
+  the customer meant — one rare token ("35l") cannot outvote four
+  shared ones in BM25, and the right chunk ranks 4th. The live agent
+  resolves the tie with its structured product lookup; BM25 only has
+  to recall the chunk (see eval case `del-dia-accent`, which fails
+  offline for exactly this reason).
+- *Chunking is heading-first:* one `##` section per chunk; the source
+  line + title before the first heading folds into the first section
+  instead of becoming its own chunk (as a standalone chunk it matched
+  "shipping" / "returns" queries and wasted a top-3 slot).
+- *Citations are a system property, not LLM memory:* the draft node
+  appends every source the reply was built from (`orders/<id>`,
+  `docs/*.md`) that is not already cited — including passages the LLM
+  fetched itself through the tool loop. The model is never asked to
+  remember to cite.
+
+**Two modes, reported honestly** in `/ready` and in every reply:
+
+- `gemini` — full LLM agent (`GEMINI_API_KEY` set). Model
+  `gemini-3.5-flash-lite`. Note: this model uses fixed sampling defaults
+  and ignores the `temperature` parameter (LangChain warns about it).
+- `keyword` — deterministic fallback (keyword triage + template drafts).
+  Routing, tools, verification and memory all work the same; only the
+  wording is templated. This is what the offline eval and the unit tests
+  use, and what runs when no key is set.
+
+## Measured results (2026-11-28, after the real-data rewire)
+
+Eval set: **28 realistic tickets** (`scripts/eval_cases.json`) — 4 order
+lookups (incl. unknown order #9999), returns (60-day window + refund
+timing, $6 return fee + in-store avoids it), shipping (free over $99,
+Free Standard 2–6 business days incl. 1–2 day processing), products
+(Tasra 26L price $123.75, Encima sizes, Allpa 35L + Fuego jacket out of
+stock, Coraza Medium $258.75, Allpa X 1.5L out of stock, Cielo sizes,
+Losdos $66.00, Crew Sweater $112.50 free-shipping combo, Teca Scarf
+$18.00), lifetime manufacturing-defect warranty (incl. pre-loved gear),
+size guide (chest 42" → L, 41-43"), Fuego wash (machine wash cold),
+Brazil not shipped, 1 escalation, 1 payment question the KB cannot
+answer (refused), 1 out-of-scope refusal, 1 multi-turn memory case
+(order #1002 → tracking number), 1 multi-turn product case (Cielo price
+→ sizes), 1 ambiguous product case ("How much is the Allpa?"), 1
+flight-booking refusal, 1 accent-less product name ("Del Dia"). Each case
+scores 1 point only when **all four** hold: expected fact in the reply,
+expected citation present, triaged intent matches, escalation flag
+matches. Expected strings are lists of accepted paraphrases where the
+model answers the same fact in different words.
+
+| Run | Result |
+| --- | --- |
+| `pytest` (53 tests) | **53 passed** |
+| Offline eval — keyword agent, no key | **27/28 = 96%** (only `del-dia-accent` — see below) |
+| Live eval, in-process — Gemini `gemini-3.5-flash-lite`, 25 tickets | **22/25 = 88%** (3 correct replies, scorer-phrasing misses — see below; fixed after) |
+| Live eval, in-process — Gemini, 28 tickets | **25/28 = 89%** (3 correct replies, scorer/verifier phrasing gaps — see below; fixed after) |
+| Live eval, in-process — Gemini, 28 tickets, re-run | **27/28 = 96%** (only `payment-bitcoin` — correct refusal, scorer lacked "doesn't cover"; fixed after; targeted CLI check after the fix returns "not covered in our policies" and would pass — no third full re-run, quota) |
+| Live eval, over HTTP — FastAPI + Gemini | **Not run** — the in-process runs cover the same graph; server boot verified instead: `/health` + `/ready` return `ok`/`gemini` with retrieval available, `/products` returns the 30 real products, `/orders/1002` returns the test order (Tasra 26L $123.75 + Camera Bag $37.50 = $161.25). |
+
+Run them:
+
+```bash
+pytest -q
+python scripts/eval.py                 # offline
+python scripts/eval.py --live          # live, in-process
+python scripts/eval.py --url http://127.0.0.1:8000   # live, over HTTP
+```
+
+**What the 25- and 28-ticket live runs missed (all correct replies,
+scorer/verifier phrasing gaps — fixed the same way each time, by
+accepting the wording the model actually used):** the 25-ticket run
+missed `fuego-wash` ("machine wash it cold on a gentle cycle" vs
+expected "machine wash cold"), `ship-brazil` ("does not currently ship
+to Brazil" vs "not able to ship") and `wrong-product-quantum`
+("I couldn't find a product matching 'Quantum 99X Tent'…"). The
+28-ticket run missed `oos-weather` ("I cannot answer that question as
+I only assist with Cotopaxi orders…" — the verifier did not recognise
+"cannot answer" as a refusal), `out-of-scope-flight` ("I cannot book
+flights" — same cause) and `del-dia-accent` (right product, "$157.5"
+without the trailing zero). Fixes: `_REFUSAL_MARKERS` gained "cannot
+answer" / "can't answer" / "cannot book", keyword triage gained
+"flight" / "hotel" / "airline" as out-of-scope words, and the three
+cases' expected lists gained the exact phrasings. The re-run then
+passed all three; the one remaining miss, `payment-bitcoin`, is the
+same pattern once more ("doesn't cover" vs "does not cover").
+
+**Offline miss (27/28):** `del-dia-accent` only. BM25 ranks the Allpa
+35L chunk 4th for the accent-less query — "del" / "dia" / "travel" /
+"pack" also match the 50L, 18L and Tasra Del Día products, and one rare
+token ("35l") cannot outvote four shared ones. The live agent resolves
+the tie with its structured product lookup (`find_products`); BM25 only
+has to recall the chunk (asserted in `test_retriever.py`).
+
+Earlier live runs scored 11/16 and 15/16 while the agent was being fixed —
+three real bugs the eval caught, not hidden: (1) Gemini 3.x returns message
+content as a list of part dicts with signatures, and `str()` of that list
+leaked repr garbage into replies; (2) triage put "How long does standard
+shipping take?" in `order_status` and "Do you accept Bitcoin?" out of scope
+— both were taxonomy errors in the seed data (the seed FAQ answered the
+Bitcoin question, so it was routed as `product_question`; the real-data
+rewire reversed this — the real KB has no payment info, see below);
+(3) citations fetched by the LLM through the tool loop never reached the
+reply — the draft node now merges them deterministically. The eval scorer
+itself was also fixed twice: it now accepts a list of valid paraphrases
+per fact and normalises articles/plurals, because the model kept answering
+correctly in different words ("We don't have permanent discount codes" vs
+"no permanent discount code").
+
+**What the real-data rewire changed in the eval (2026-11-28).** The seed
+FAQ's answers were invented, so three cases had to go: the "2-year
+warranty" (real warranty is lifetime manufacturing-defect replacement),
+the discount-code case (the real KB says nothing about discount codes)
+and the cancel-during-processing case (real policy: no edits once placed,
+cancel only within 12 hours, best effort). "Do you accept Bitcoin?" also
+changed meaning: the seed FAQ claimed "we do not accept Bitcoin", which
+was invented — the real KB contains no payment-method information, so
+payment questions are now routed `out_of_scope` and refused (both in
+keyword triage and in the Gemini triage prompt) instead of answered from
+an invented policy. The chargeback escalation case was dropped
+(escalation is still covered by the manager case). The set then grew
+16 → 25 → 28 as the catalog expanded 14 → 30 products: new cases for
+the new products/policies (Coraza, Allpa X, Cielo, Losdos, Crew Sweater,
+Teca, size guide, care, Brazil, pre-loved warranty) plus adversarial
+cases (ambiguous "Allpa?", flight-booking refusal, accent-less "Del Dia").
+
+**Two bugs the rewire's live run 1 caught, fixed the same day:**
+(1) the verify node rejected Gemini's correct refusal "The provided
+context does not cover whether we accept Bitcoin" — "does not cover"
+was missing from `_REFUSAL_MARKERS`, so a right answer retried twice
+and came back unverified; (2) for an out-of-scope question Gemini
+called `search_policy`, and the tool-fetched passages (a warranty chunk
+that happens to contain "accept") were merged into the citations — a
+refusal built from no source was citing sources that don't support it.
+The draft node now drops tool-fetched snippets for `out_of_scope`
+refusals, so refusals carry no citations in either mode.
+
+**Retrieval note (real data).** BM25 now singularises tokens ("returns"
+→ "return"): without it, return questions ranked product/warranty chunks
+above the returns policy, because the real policy docs use the plural
+noun far more than the verb. Even so, a return question naming a product
+("Can I return a jacket…?") is dominated by the product noun in raw
+BM25 — the graph's intent expansion plus the FAQ (which duplicates the
+policy facts) is what surfaces the 60-day answer. Tests that asserted
+the returns doc for the raw jacket query were updated to say so
+honestly instead of pretending raw BM25 ranks it first.
+
+**Not measured / not claimed:** no live Shopify connection (test
+orders only); the Dockerfile was not build-tested in this environment (no Docker binary
+here — syntax checked with `bash -n`, Python checked with `compileall`);
+latency and cost per ticket were not benchmarked; in `keyword` fallback
+mode the draft answers from BM25 snippets only (no structured product
+lookup), so a near-identical product name can mis-rank there — the
+Gemini mode resolves it with tools. `ruff check` and `mypy` are clean.
+
+## Run it
+
+```bash
+cp .env.example .env   # GEMINI_API_KEY for the full agent (optional)
+pip install -r requirements.txt
+uvicorn main:app --reload
+```
+
+- `GET /health`, `GET /ready` (reports `gemini` or `keyword` mode)
+- `POST /tickets {"ticket": "Where is my order #1002?"}` → reply + intent,
+  citations, order record, `verified` flag, `mode`
+- `POST /chat {"thread_id": "<id>", "message": "And the tracking number?"}` →
+  follow-up from memory
+- `GET /threads/{thread_id}` → conversation history
+- `GET /orders/{id}`, `GET /products`
+
+CLI: `python cli.py "Where is my order #1002?"` (prints the reply; `--thread`
+reuses a conversation).
+
+Docker: `docker compose up` (listens on `${PORT:-8000}`; the image also
+respects `$PORT` injected by Render / Railway / Fly.io / Hugging Face
+Spaces).
+
+## Environment note (this VM, 2026-11-28)
+
+Gemini calls only work **through the VM's egress proxy** — with the proxy
+env vars stripped, the SDK's direct connection fails with
+`SSL: WRONG_VERSION_NUMBER` (verified: stripped fails, with-proxy works
+instantly). Do not strip them. The one exception is the eval's own HTTP
+client (`run_url`), which sets `trust_env=False` because `NO_PROXY`
+contains bracketed IPv6 entries that httpx cannot parse.
+
+## Files
+
+```
+main.py                 FastAPI: /tickets, /chat, /threads/{id}, /orders/{id}, /products
+cli.py                  CLI entrypoint
+app/
+  graph.py              StateGraph: 7 nodes, 3 routers, run_ticket, thread history
+  state.py              AgentState (TypedDict, add_messages reducer), TriageResult
+  llm.py                AgentLLM protocol; GeminiAgentLLM + KeywordAgentLLM; extract_text
+  tools.py              lookup_order, search_policy, get_product_info
+  retriever.py          BM25 + stopwords + light stemming + section-aware chunking
+  shopdata.py           Real Cotopaxi catalog + TEST orders, order/product summaries (in_stock, never invented quantities)
+  memory.py             SqliteSaver checkpointer (held open in the lifespan)
+data/                   orders.json (8 TEST orders), products.json (30 real products), real-source/ (SOURCE.md + raw fetches as evidence)
+docs/                   faq.md, products.md, returns.md, shipping.md, warranty.md, size-guide.md, care.md (real Cotopaxi policy extracts)
+scripts/eval.py         28-ticket eval (offline / --live / --url)
+scripts/eval_cases.json Eval set (fact + citation + intent + escalation per case)
+tests/                  53 tests: tools, retriever, graph (routing/retry/memory), API, shopdata (30-product catalog shape, out-of-stock set, find_products exact-first)
+Dockerfile              python:3.12-slim, $PORT, healthcheck, non-root user
+entrypoint.sh           uvicorn on ${PORT:-8000}
+docker-compose.yml      THREADS_DB volume, docs/data read-only mounts
+.github/workflows/ci.yml  compileall + pytest + offline eval
+```
+
+## Next steps (named in real jobs, out of scope for v1)
+
+- **Streaming** (`/tickets` SSE) — Lead AI Solutions lists LLM streaming.
+- **MCP server** — Senior RAG Engineer lists it; the three tools map 1:1 to
+  MCP tools.
+- **Hybrid retrieval** (BM25 + embeddings + rerank) — Senior RAG Engineer
+  lists hybrid retrieval and reranking; the dense leg already exists in
+  the sibling RAG repo.

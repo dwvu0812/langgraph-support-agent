@@ -1,0 +1,15 @@
+services:
+  api:
+    build: .
+    env_file: .env
+    environment:
+      THREADS_DB: /app/threads.db
+    ports:
+      - "8000:8000"
+    volumes:
+      - threads_data:/app/threads.db
+      - ./docs:/app/docs:ro
+      - ./data:/app/data:ro
+
+volumes:
+  threads_data:

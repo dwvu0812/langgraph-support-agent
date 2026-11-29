@@ -1,0 +1,405 @@
+"""LangGraph support-ticket triage agent — FastAPI service.
+
+What problem this solves (in a shop owner's words)
+----------------------------------------------------
+"Tickets pile up in one inbox — order questions, returns, complaints,
+people asking about Bitcoin. A human reads every one before it gets to
+the right place. I need something that triages each ticket, looks up
+the order, checks the policy, and either drafts a correct reply or
+hands the angry ones to a human — with the full context attached."
+
+What this is
+------------
+A LangGraph agent (see ``app/graph.py``) with 7 nodes: triage (LLM
+structured output) -> deterministic order lookup / BM25 policy
+retrieval -> draft (LLM with tools, ReAct loop) -> deterministic
+verification (retry, max 2) -> human escalation. State is persisted
+per conversation in SQLite, so a follow-up in the same thread
+remembers the order from before.
+
+Two modes, reported honestly in ``/ready`` and in every reply:
+- ``gemini`` — full LLM agent (``GEMINI_API_KEY`` set).
+- ``keyword`` — deterministic fallback (keyword triage + template
+  drafts). Routing, tools, verification and memory all work the same;
+  only the wording is templated. This is also what the offline eval
+  and the unit tests use.
+
+Run it
+------
+::
+
+    cp .env.example .env   # GEMINI_API_KEY for the full agent (optional)
+    pip install -r requirements.txt
+    uvicorn main:app --reload
+
+Then ``GET /health`` and::
+
+    POST /tickets {"ticket": "Where is my order #1002?"}
+    POST /chat    {"thread_id": "<id from /tickets>", "message": "And the tracking number?"}
+
+The second message is answered from memory: the agent already knows
+the order from the first turn.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+import time
+import uuid
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from typing import Any
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, field_validator
+
+from app.graph import build_graph, get_thread_messages, run_ticket
+from app.llm import make_llm
+from app.memory import get_checkpointer
+from app.retriever import BM25Retriever, chunk_documents, load_documents
+from app.shopdata import ShopData
+from app.tools import make_tools
+
+load_dotenv()
+
+request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
+
+
+class JsonFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        payload = {
+            "ts": self.formatTime(record, "%Y-%m-%dT%H:%M:%S"),
+            "level": record.levelname,
+            "logger": record.name,
+            "request_id": request_id_var.get(),
+            "message": record.getMessage(),
+        }
+        if record.exc_info:
+            payload["exc_info"] = self.formatException(record.exc_info)
+        return json.dumps(payload, ensure_ascii=False)
+
+
+logger = logging.getLogger("langgraph_support_agent")
+handler = logging.StreamHandler()
+handler.setFormatter(JsonFormatter())
+logger.handlers = [handler]
+logger.propagate = False
+
+
+@dataclass
+class Settings:
+    gemini_api_key: str | None = field(
+        default_factory=lambda: os.getenv("GEMINI_API_KEY") or None
+    )
+    gemini_model: str = field(
+        default_factory=lambda: os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+    )
+    data_dir: str = field(default_factory=lambda: os.getenv("DATA_DIR", "./data"))
+    docs_dir: str = field(default_factory=lambda: os.getenv("DOCS_DIR", "./docs"))
+    threads_db: str = field(
+        default_factory=lambda: os.getenv("THREADS_DB", "./threads.db")
+    )
+    max_ticket_length: int = field(
+        default_factory=lambda: int(os.getenv("MAX_TICKET_LENGTH", "2000"))
+    )
+    rate_limit_per_minute: int = field(
+        default_factory=lambda: int(os.getenv("RATE_LIMIT_PER_MINUTE", "60"))
+    )
+    llm_timeout_seconds: int = field(
+        default_factory=lambda: int(os.getenv("LLM_TIMEOUT_SECONDS", "60"))
+    )
+    cors_origins: list[str] = field(
+        default_factory=lambda: [
+            o.strip()
+            for o in os.getenv(
+                "CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+            ).split(",")
+            if o.strip()
+        ]
+    )
+    log_level: str = field(default_factory=lambda: os.getenv("LOG_LEVEL", "INFO"))
+
+
+settings = Settings()
+logger.setLevel(settings.log_level.upper())
+
+# The compiled graph and its mode ("gemini" | "keyword"). Built once in
+# the lifespan handler; tests replace them directly (see conftest.py).
+_agent: Any = None
+_agent_mode: str = "keyword"
+_shop: ShopData | None = None
+_retriever: BM25Retriever | None = None
+# The SQLite checkpointer holds one connection: serialize agent runs.
+_agent_lock = threading.Lock()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global _agent, _agent_mode, _shop, _retriever
+    # SqliteSaver.from_conn_string is a context manager: hold it open
+    # for the lifetime of the process so conversations persist.
+    with get_checkpointer(settings.threads_db) as checkpointer:
+        shop = ShopData(settings.data_dir)
+        retriever = BM25Retriever(
+            chunk_documents(load_documents(settings.docs_dir))
+        )
+        tools = make_tools(shop, retriever)
+        llm, mode = make_llm(tools)
+        _agent = build_graph(llm, tools, shop, retriever, checkpointer=checkpointer)
+        _agent_mode = mode
+        _shop = shop
+        _retriever = retriever
+        logger.info("agent built mode=%s threads_db=%s", mode, settings.threads_db)
+        yield
+
+
+def get_agent() -> Any:
+    if _agent is None:
+        raise HTTPException(status_code=503, detail="Agent not built yet")
+    return _agent
+
+
+def get_shop() -> ShopData:
+    if _shop is None:
+        raise HTTPException(status_code=503, detail="Shop data not loaded")
+    return _shop
+
+
+# ---------------------------------------------------------------------------
+# API models
+# ---------------------------------------------------------------------------
+
+
+class TicketRequest(BaseModel):
+    ticket: str = Field(min_length=1, max_length=2000)
+    thread_id: str | None = None
+    customer: str | None = None
+
+    @field_validator("ticket")
+    @classmethod
+    def ticket_must_not_be_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("ticket must not be blank")
+        return value.strip()
+
+
+class ChatRequest(BaseModel):
+    thread_id: str = Field(min_length=1)
+    message: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("message")
+    @classmethod
+    def message_must_not_be_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("message must not be blank")
+        return value.strip()
+
+
+class Citation(BaseModel):
+    source: str
+    chunk: int
+    text: str = ""
+
+
+class TicketResponse(BaseModel):
+    thread_id: str
+    reply: str
+    intent: str
+    urgency: str
+    escalated: bool
+    handoff: dict[str, Any] | None = None
+    order: dict[str, Any] | None = None
+    citations: list[Citation] = []
+    route: str = ""
+    retries: int = 0
+    verified: bool = False
+    mode: str
+
+
+class HealthResponse(BaseModel):
+    status: str
+    mode: str
+
+
+class ReadyResponse(BaseModel):
+    status: str  # "ok" (gemini) or "degraded" (keyword fallback)
+    mode: str
+    retrieval_available: bool
+
+
+# ---------------------------------------------------------------------------
+# App: request id, rate limit, CORS, error handling.
+# ---------------------------------------------------------------------------
+
+app = FastAPI(title="langgraph-support-agent", version="1.0.0", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST"],
+    allow_headers=["*"],
+)
+
+
+@app.middleware("http")
+async def request_id_middleware(request: Request, call_next):
+    request_id = request.headers.get("X-Request-ID") or str(uuid.uuid4())
+    request_id_var.set(request_id)
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = request_id
+    return response
+
+
+_rate_lock = threading.Lock()
+_rate_hits: dict[str, list[float]] = {}
+
+
+@app.middleware("http")
+async def rate_limit_middleware(request: Request, call_next):
+    if request.url.path not in ("/tickets", "/chat"):
+        return await call_next(request)
+    client_ip = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    with _rate_lock:
+        hits = [t for t in _rate_hits.get(client_ip, []) if now - t < 60]
+        if len(hits) >= settings.rate_limit_per_minute:
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Too many requests, try again in a minute."},
+                headers={"Retry-After": "60"},
+            )
+        hits.append(now)
+        _rate_hits[client_ip] = hits
+    return await call_next(request)
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    logger.exception("unhandled error path=%s", request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "internal error", "request_id": request_id_var.get()},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _to_response(thread_id: str, state: dict[str, Any]) -> TicketResponse:
+    citations = []
+    order = state.get("order")
+    if order is not None:
+        from app.shopdata import order_summary_text
+
+        citations.append(
+            Citation(
+                source=f"orders/{order['id']}",
+                chunk=0,
+                text=order_summary_text(order),
+            )
+        )
+    citations.extend(
+        Citation(source=s["source"], chunk=s["chunk"], text=s["text"])
+        for s in state.get("policy_snippets", [])
+    )
+    verification = state.get("verification", {}) or {}
+    return TicketResponse(
+        thread_id=thread_id,
+        reply=state.get("draft", ""),
+        intent=state.get("intent", ""),
+        urgency=state.get("urgency", ""),
+        escalated=bool(state.get("escalated")),
+        handoff=state.get("handoff"),
+        order=state.get("order"),
+        citations=citations,
+        route=state.get("route", ""),
+        retries=int(state.get("retries", 0)),
+        verified=bool(verification.get("passed")),
+        mode=_agent_mode,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Routes
+# ---------------------------------------------------------------------------
+
+
+@app.get("/health", response_model=HealthResponse)
+def health():
+    return HealthResponse(status="ok", mode=_agent_mode)
+
+
+@app.get("/ready", response_model=ReadyResponse)
+def ready():
+    retrieval_available = bool(_retriever and _retriever.available())
+    status = "ok" if _agent_mode == "gemini" else "degraded"
+    return ReadyResponse(
+        status=status, mode=_agent_mode, retrieval_available=retrieval_available
+    )
+
+
+@app.get("/orders/{order_id}")
+def get_order_endpoint(order_id: str):
+    order = get_shop().get_order(order_id)
+    if order is None:
+        raise HTTPException(status_code=404, detail=f"Order #{order_id} not found")
+    return order
+
+
+@app.get("/products")
+def list_products():
+    return get_shop().products
+
+
+@app.post("/tickets", response_model=TicketResponse)
+def create_ticket(payload: TicketRequest):
+    """Open a ticket: triage it, gather facts, draft a reply (or
+    escalate). Starts a new thread unless ``thread_id`` is given."""
+    agent = get_agent()
+    thread_id = payload.thread_id or str(uuid.uuid4())
+    with _agent_lock:
+        state = run_ticket(agent, payload.ticket, thread_id)
+    logger.info(
+        "ticket thread=%s intent=%s urgency=%s escalated=%s retries=%d",
+        thread_id,
+        state.get("intent"),
+        state.get("urgency"),
+        state.get("escalated"),
+        state.get("retries", 0),
+    )
+    return _to_response(thread_id, state)
+
+
+@app.post("/chat", response_model=TicketResponse)
+def chat(payload: ChatRequest):
+    """Follow-up message in an existing thread. The agent remembers
+    the conversation (and the order) from the earlier turns."""
+    agent = get_agent()
+    if not get_thread_messages(agent, payload.thread_id):
+        raise HTTPException(
+            status_code=404,
+            detail=f"Thread {payload.thread_id} not found — open a ticket first",
+        )
+    with _agent_lock:
+        state = run_ticket(agent, payload.message, payload.thread_id)
+    return _to_response(payload.thread_id, state)
+
+
+@app.get("/threads/{thread_id}")
+def get_thread(thread_id: str):
+    """Conversation history for a thread (proves the memory works)."""
+    agent = get_agent()
+    messages = get_thread_messages(agent, thread_id)
+    if not messages:
+        raise HTTPException(status_code=404, detail=f"Thread {thread_id} not found")
+    return {"thread_id": thread_id, "messages": messages}

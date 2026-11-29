@@ -1,0 +1,11 @@
+.env
+__pycache__/
+.venv/
+venv/
+chroma_db/
+threads.db
+threads.db-journal
+*.pyc
+.pytest_cache/
+*.log
+.DS_Store
