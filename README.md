@@ -38,7 +38,7 @@ project notes):
 | Evals with measured numbers | Concurrences Junior AI Full-Stack (eval focus) | `scripts/eval.py`, 28 tickets, see below |
 | FastAPI + Docker + CI | Senior RAG Engineer; NVIDIA PoC | `main.py`, `Dockerfile`, `.github/workflows/ci.yml` |
 | LLM streaming / structured output | Lead AI Solutions; Senior RAG | Structured-output triage (`TriageResult`); streaming is a Next step, not v1 |
-| MCP server | Senior RAG Engineer | **Not in v1** — listed under Next steps |
+| MCP server | Senior RAG Engineer; Phantom AI Engineer; Pearster Senior Agentic AI Engineer | `mcp_server.py` (FastMCP, stdio) — the 3 tools, no LLM needed |
 
 ## How it works
 
@@ -270,6 +270,30 @@ uvicorn main:app --reload
 CLI: `python cli.py "Where is my order #1002?"` (prints the reply; `--thread`
 reuses a conversation).
 
+## MCP server
+
+The agent's three tools are also exposed over the Model Context
+Protocol (`mcp_server.py`, FastMCP, stdio transport) — no LLM and no
+API key needed, the facts come from the same real Cotopaxi data:
+
+- `lookup_order(order_id)` — order status, items, total, tracking
+- `search_policy(query)` — BM25 over the shop docs (returns, shipping, FAQ)
+- `get_product_info(query)` — price / availability from the catalog
+
+```bash
+python mcp_server.py            # stdio, for Claude Desktop / MCP Inspector
+mcp dev mcp_server.py           # opens the MCP Inspector in a browser
+```
+
+Claude Desktop (`claude_desktop_config.json`): add a server named
+`cotopaxi-support` with `command` = the venv's `python` and `args` =
+the absolute path to `mcp_server.py`. Verified with a real MCP client
+over stdio: the server lists exactly the 3 tools and `lookup_order`
+for #1002 returns the Tasra 26L order ($161.25, FedEx 784512369014).
+7 tests in `tests/test_mcp_server.py`, including a stdio end-to-end
+test. Note: `requirements.txt` pins `mcp[cli]>=1.0,<2` — MCP SDK v2
+renamed FastMCP to MCPServer.
+
 Docker: `docker compose up` (listens on `${PORT:-8000}`; the image also
 respects `$PORT` injected by Render / Railway / Fly.io / Hugging Face
 Spaces).
@@ -300,7 +324,7 @@ data/                   orders.json (8 TEST orders), products.json (30 real prod
 docs/                   faq.md, products.md, returns.md, shipping.md, warranty.md, size-guide.md, care.md (real Cotopaxi policy extracts)
 scripts/eval.py         28-ticket eval (offline / --live / --url)
 scripts/eval_cases.json Eval set (fact + citation + intent + escalation per case)
-tests/                  53 tests: tools, retriever, graph (routing/retry/memory), API, shopdata (30-product catalog shape, out-of-stock set, find_products exact-first)
+tests/                  60 tests: tools, retriever, graph (routing/retry/memory), API, shopdata (30-product catalog shape, out-of-stock set, find_products exact-first), MCP server (7 tests incl. stdio end-to-end)
 Dockerfile              python:3.12-slim, $PORT, healthcheck, non-root user
 entrypoint.sh           uvicorn on ${PORT:-8000}
 docker-compose.yml      THREADS_DB volume, docs/data read-only mounts
@@ -310,8 +334,6 @@ docker-compose.yml      THREADS_DB volume, docs/data read-only mounts
 ## Next steps (named in real jobs, out of scope for v1)
 
 - **Streaming** (`/tickets` SSE) — Lead AI Solutions lists LLM streaming.
-- **MCP server** — Senior RAG Engineer lists it; the three tools map 1:1 to
-  MCP tools.
 - **Hybrid retrieval** (BM25 + embeddings + rerank) — Senior RAG Engineer
   lists hybrid retrieval and reranking; the dense leg already exists in
   the sibling RAG repo.
