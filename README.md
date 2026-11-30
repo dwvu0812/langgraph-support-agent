@@ -149,12 +149,12 @@ model answers the same fact in different words.
 
 | Run | Result |
 | --- | --- |
-| `pytest` (53 tests) | **53 passed** |
+| `pytest` (60 tests) | **60 passed** |
 | Offline eval — keyword agent, no key | **27/28 = 96%** (only `del-dia-accent` — see below) |
 | Live eval, in-process — Gemini `gemini-3.5-flash-lite`, 25 tickets | **22/25 = 88%** (3 correct replies, scorer-phrasing misses — see below; fixed after) |
 | Live eval, in-process — Gemini, 28 tickets | **25/28 = 89%** (3 correct replies, scorer/verifier phrasing gaps — see below; fixed after) |
 | Live eval, in-process — Gemini, 28 tickets, re-run | **27/28 = 96%** (only `payment-bitcoin` — correct refusal, scorer lacked "doesn't cover"; fixed after; targeted CLI check after the fix returns "not covered in our policies" and would pass — no third full re-run, quota) |
-| Live eval, over HTTP — FastAPI + Gemini | **Not run** — the in-process runs cover the same graph; server boot verified instead: `/health` + `/ready` return `ok`/`gemini` with retrieval available, `/products` returns the 30 real products, `/orders/1002` returns the test order (Tasra 26L $123.75 + Camera Bag $37.50 = $161.25). |
+| Live eval, over HTTP — FastAPI + Gemini, 28 tickets, re-run 29/11 after quota reset | **27/28 = 96%** (matches in-process 27/28; only `oos-weather` — correct refusal, scorer substring too strict; payment-bitcoin + del-dia-accent pass over HTTP). Server boot verified: `/health` + `/ready` return `ok`/`gemini` with retrieval available, `/products` returns the 30 real products, `/orders/1002` returns the test order (Tasra 26L $123.75 + Camera Bag $37.50 = $161.25). |
 
 Run them:
 
