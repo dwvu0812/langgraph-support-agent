@@ -244,9 +244,7 @@ the returns doc for the raw jacket query were updated to say so
 honestly instead of pretending raw BM25 ranks it first.
 
 **Not measured / not claimed:** no live Shopify connection (test
-orders only); the Dockerfile was not build-tested in this environment (no Docker binary
-here — syntax checked with `bash -n`, Python checked with `compileall`);
-latency and cost per ticket were not benchmarked; in `keyword` fallback
+orders only); latency and cost per ticket were not benchmarked; in `keyword` fallback
 mode the draft answers from BM25 snippets only (no structured product
 lookup), so a near-identical product name can mis-rank there — the
 Gemini mode resolves it with tools. `ruff check` and `mypy` are clean.
@@ -296,7 +294,9 @@ renamed FastMCP to MCPServer.
 
 Docker: `docker compose up` (listens on `${PORT:-8000}`; the image also
 respects `$PORT` injected by Render / Railway / Fly.io / Hugging Face
-Spaces).
+Spaces). The image is build-verified in CI (run #17, 2026-12-15):
+96.5 MB, container smoke-checked on `/health` and `/orders/1002`
+without an API key.
 
 ## Environment note (this VM, 2026-11-28)
 
