@@ -149,7 +149,7 @@ model answers the same fact in different words.
 
 | Run | Result |
 | --- | --- |
-| `pytest` (60 tests) | **60 passed** |
+| `pytest` (63 tests) | **63 passed** |
 | Offline eval — keyword agent, no key | **27/28 = 96%** (only `del-dia-accent` — see below) |
 | Live eval, in-process — Gemini `gemini-3.5-flash-lite`, 25 tickets | **22/25 = 88%** (3 correct replies, scorer-phrasing misses — see below; fixed after) |
 | Live eval, in-process — Gemini, 28 tickets | **25/28 = 89%** (3 correct replies, scorer/verifier phrasing gaps — see below; fixed after) |
@@ -160,7 +160,8 @@ Run them:
 
 ```bash
 pytest -q
-python scripts/eval.py                 # offline
+python scripts/eval.py                 # offline (exit 0 only at 28/28)
+python scripts/eval.py --min-pass 27   # CI regression gate (measured floor)
 python scripts/eval.py --live          # live, in-process
 python scripts/eval.py --url http://127.0.0.1:8000   # live, over HTTP
 ```
@@ -324,11 +325,11 @@ data/                   orders.json (8 TEST orders), products.json (30 real prod
 docs/                   faq.md, products.md, returns.md, shipping.md, warranty.md, size-guide.md, care.md (real Cotopaxi policy extracts)
 scripts/eval.py         28-ticket eval (offline / --live / --url)
 scripts/eval_cases.json Eval set (fact + citation + intent + escalation per case)
-tests/                  60 tests: tools, retriever, graph (routing/retry/memory), API, shopdata (30-product catalog shape, out-of-stock set, find_products exact-first), MCP server (7 tests incl. stdio end-to-end)
+tests/                  63 tests: tools, retriever, graph (routing/retry/memory), API, shopdata (30-product catalog shape, out-of-stock set, find_products exact-first), MCP server (7 tests incl. stdio end-to-end)
 Dockerfile              python:3.12-slim, $PORT, healthcheck, non-root user
 entrypoint.sh           uvicorn on ${PORT:-8000}
 docker-compose.yml      THREADS_DB volume, docs/data read-only mounts
-.github/workflows/ci.yml  compileall + pytest + offline eval
+.github/workflows/ci.yml  compileall + pytest + offline eval gate (--min-pass 27) + docker
 ```
 
 ## Next steps (named in real jobs, out of scope for v1)

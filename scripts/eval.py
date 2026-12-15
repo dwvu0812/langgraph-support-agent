@@ -4,6 +4,7 @@ Usage:
     python scripts/eval.py                 # offline mode (keyword agent, no key)
     python scripts/eval.py --live          # live mode (Gemini agent, in-process)
     python scripts/eval.py --url http://localhost:8000   # live API mode
+    python scripts/eval.py --min-pass 27                 # CI regression gate
 
 Scoring (per case, 1 point each — all four must hold):
 - the expected fact appears in the reply, AND
@@ -25,7 +26,11 @@ including the LLM. The live in-process mode fetches the Gemini
 surrogate from the connector when GEMINI_API_KEY is not set (never
 printed or logged).
 
-Exit code is 0 only when every case passes.
+Exit code is 0 only when every case passes, unless ``--min-pass N``
+sets a regression floor: then exit 0 requires at least N passes. CI
+uses ``--min-pass 27`` (the measured offline score is 27/28; the one
+known miss is ``del-dia-accent``) instead of ``continue-on-error``,
+which would stay green even if the eval collapsed to 0/28.
 """
 
 from __future__ import annotations
@@ -234,12 +239,34 @@ def score(results):
     return rows, correct
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Run the 25-ticket eval.")
+def exit_code(correct: int, total: int, min_pass: int | None) -> int:
+    """0 when the score meets the gate. Default gate is every case;
+    ``--min-pass`` lowers it to a measured regression floor."""
+    required = total if min_pass is None else min_pass
+    return 0 if correct >= required else 1
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Run the 28-ticket eval.")
     parser.add_argument("--live", action="store_true", help="Live Gemini agent, in-process.")
     parser.add_argument("--url", default=None, help="Live API base URL (offline if omitted).")
     parser.add_argument("--cases", default=str(ROOT / "scripts" / "eval_cases.json"))
-    args = parser.parse_args()
+    parser.add_argument(
+        "--min-pass",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Regression floor: exit 0 with at least N passes "
+        "(default: every case must pass).",
+    )
+    args = parser.parse_args(argv)
+    if args.min_pass is not None and args.min_pass < 0:
+        parser.error("--min-pass must be >= 0")
+    return args
+
+
+def main() -> int:
+    args = parse_args()
 
     cases = json.loads(Path(args.cases).read_text(encoding="utf-8"))
     if args.url:
@@ -264,7 +291,12 @@ def main() -> int:
             print(f"      reply: {row['reply'][:200]!r} | retries={row['retries']} verified={row['verified']}")
             print(f"      got intent={row['got_intent']!r} citations={row['got_citations']}")
     print(f"\nAccuracy: {correct}/{len(cases)} = {100 * correct / len(cases):.0f}%")
-    return 0 if correct == len(cases) else 1
+    if args.min_pass is not None:
+        if args.min_pass > len(cases):
+            print(f"ERROR: --min-pass {args.min_pass} exceeds {len(cases)} cases", file=sys.stderr)
+            return 2
+        print(f"Gate: --min-pass {args.min_pass} -> {'PASS' if correct >= args.min_pass else 'FAIL'}")
+    return exit_code(correct, len(cases), args.min_pass)
 
 
 if __name__ == "__main__":
