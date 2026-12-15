@@ -65,6 +65,7 @@ def _result_from_state(state, thread_id):
         "reply": state.get("draft", ""),
         "intent": state.get("intent", ""),
         "escalated": bool(state.get("escalated")),
+        "refused": bool(state.get("refused")),
         "citations": citations,
         "retries": int(state.get("retries", 0)),
         "verified": bool((state.get("verification") or {}).get("passed")),
@@ -132,6 +133,7 @@ def run_live(cases):
                 "reply": f"ERROR: {exc}",
                 "intent": "",
                 "escalated": False,
+                "refused": False,
                 "citations": [],
                 "retries": 0,
                 "verified": False,
@@ -156,6 +158,7 @@ def run_url(cases, base_url: str):
                 "reply": body["reply"],
                 "intent": body["intent"],
                 "escalated": body["escalated"],
+                "refused": body.get("refused", False),
                 "citations": [c["source"] for c in body.get("citations", [])],
                 "retries": body.get("retries", 0),
                 "verified": body.get("verified", False),
@@ -214,10 +217,15 @@ def score(results):
             cite_ok = case["citation"] in sources
         intent_ok = res["intent"] == case["intent"]
         esc_ok = res["escalated"] == case["escalated"]
+        # The structured flag must agree with the case: out-of-scope
+        # tickets are refused, everything else is answered/escalated.
+        refused_ok = bool(res.get("refused")) == (case["intent"] == "out_of_scope")
         follow_ok = True
         if case.get("follow_up"):
             follow_ok = case["follow_up_expected"] in res.get("follow_up_reply", "")
-        passed = fact_ok and cite_ok and intent_ok and esc_ok and follow_ok
+        passed = (
+            fact_ok and cite_ok and intent_ok and esc_ok and refused_ok and follow_ok
+        )
         correct += int(passed)
         rows.append(
             {
@@ -228,6 +236,7 @@ def score(results):
                 "cite_ok": cite_ok,
                 "intent_ok": intent_ok,
                 "esc_ok": esc_ok,
+                "refused_ok": refused_ok,
                 "follow_ok": follow_ok,
                 "reply": answer,
                 "retries": res.get("retries", 0),

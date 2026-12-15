@@ -25,6 +25,7 @@ def test_order_status_path(graph):
     assert "784512369014" in state["draft"]
     assert state["verification"]["passed"] is True
     assert state["escalated"] is False
+    assert state["refused"] is False
 
 
 def test_unknown_order_answers_not_found(graph):
@@ -44,6 +45,8 @@ def test_payment_question_is_refused_no_policy_info(graph):
     assert "don't know" in state["draft"].lower()
     assert "do not accept" not in state["draft"].lower()
     assert state["verification"]["passed"] is True
+    assert state["refused"] is True
+    assert state["policy_snippets"] == []
 
 
 def test_returns_question_cites_policy(graph):
@@ -70,6 +73,7 @@ def test_out_of_scope_is_refused_not_invented(graph):
     assert state["intent"] == "out_of_scope"
     assert "don't know" in state["draft"].lower()
     assert state["verification"]["passed"] is True
+    assert state["refused"] is True
 
 
 def test_complaint_escalates_with_handoff(graph):
@@ -79,6 +83,7 @@ def test_complaint_escalates_with_handoff(graph):
         "t-escalate",
     )
     assert state["escalated"] is True
+    assert state["refused"] is False  # handoff is not a refusal
     assert state["handoff"] is not None
     assert state["handoff"]["urgency"] == "high"
     assert "human" in state["draft"].lower()

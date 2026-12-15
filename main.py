@@ -214,6 +214,9 @@ class TicketResponse(BaseModel):
     intent: str
     urgency: str
     escalated: bool
+    # True when the reply refuses an out-of-scope ticket; clients
+    # must not have to parse reply text to tell refusal from answer.
+    refused: bool = False
     handoff: dict[str, Any] | None = None
     order: dict[str, Any] | None = None
     citations: list[Citation] = []
@@ -313,15 +316,18 @@ def _to_response(thread_id: str, state: dict[str, Any]) -> TicketResponse:
         for s in state.get("policy_snippets", [])
     )
     verification = state.get("verification", {}) or {}
+    refused = bool(state.get("refused"))
     return TicketResponse(
         thread_id=thread_id,
         reply=state.get("draft", ""),
         intent=state.get("intent", ""),
         urgency=state.get("urgency", ""),
         escalated=bool(state.get("escalated")),
+        refused=refused,
         handoff=state.get("handoff"),
         order=state.get("order"),
-        citations=citations,
+        # A refusal is built from no source; never cite for it.
+        citations=[] if refused else citations,
         route=state.get("route", ""),
         retries=int(state.get("retries", 0)),
         verified=bool(verification.get("passed")),

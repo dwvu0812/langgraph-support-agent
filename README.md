@@ -149,7 +149,7 @@ model answers the same fact in different words.
 
 | Run | Result |
 | --- | --- |
-| `pytest` (63 tests) | **63 passed** |
+| `pytest` (65 tests) | **65 passed** |
 | Offline eval — keyword agent, no key | **27/28 = 96%** (only `del-dia-accent` — see below) |
 | Live eval, in-process — Gemini `gemini-3.5-flash-lite`, 25 tickets | **22/25 = 88%** (3 correct replies, scorer-phrasing misses — see below; fixed after) |
 | Live eval, in-process — Gemini, 28 tickets | **25/28 = 89%** (3 correct replies, scorer/verifier phrasing gaps — see below; fixed after) |
@@ -232,7 +232,11 @@ called `search_policy`, and the tool-fetched passages (a warranty chunk
 that happens to contain "accept") were merged into the citations — a
 refusal built from no source was citing sources that don't support it.
 The draft node now drops tool-fetched snippets for `out_of_scope`
-refusals, so refusals carry no citations in either mode.
+refusals, so refusals carry no citations in either mode. The response
+also carries a structured `refused` flag (true only when triage routed
+`out_of_scope` and the draft actually refuses; escalation is a handoff,
+not a refusal) — same contract as the sibling repos, and the eval
+scorer checks it on every case.
 
 **Retrieval note (real data).** BM25 now singularises tokens ("returns"
 → "return"): without it, return questions ranked product/warranty chunks
@@ -260,7 +264,7 @@ uvicorn main:app --reload
 
 - `GET /health`, `GET /ready` (reports `gemini` or `keyword` mode)
 - `POST /tickets {"ticket": "Where is my order #1002?"}` → reply + intent,
-  citations, order record, `verified` flag, `mode`
+  citations, order record, `verified` + `refused` flags, `mode`
 - `POST /chat {"thread_id": "<id>", "message": "And the tracking number?"}` →
   follow-up from memory
 - `GET /threads/{thread_id}` → conversation history
@@ -325,7 +329,7 @@ data/                   orders.json (8 TEST orders), products.json (30 real prod
 docs/                   faq.md, products.md, returns.md, shipping.md, warranty.md, size-guide.md, care.md (real Cotopaxi policy extracts)
 scripts/eval.py         28-ticket eval (offline / --live / --url)
 scripts/eval_cases.json Eval set (fact + citation + intent + escalation per case)
-tests/                  63 tests: tools, retriever, graph (routing/retry/memory), API, shopdata (30-product catalog shape, out-of-stock set, find_products exact-first), MCP server (7 tests incl. stdio end-to-end)
+tests/                  65 tests: tools, retriever, graph (routing/retry/memory), API, shopdata (30-product catalog shape, out-of-stock set, find_products exact-first), MCP server (7 tests incl. stdio end-to-end)
 Dockerfile              python:3.12-slim, $PORT, healthcheck, non-root user
 entrypoint.sh           uvicorn on ${PORT:-8000}
 docker-compose.yml      THREADS_DB volume, docs/data read-only mounts

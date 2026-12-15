@@ -75,6 +75,17 @@ _REFUSAL_MARKERS = (
 _TRACKING_RE = re.compile(r"\d{10,}")
 
 
+def is_refusal(intent: str, draft: str) -> bool:
+    """A reply counts as refused only when triage routed the ticket
+    out_of_scope AND the draft actually refuses. Intent alone would
+    label a draft that answered anyway (verify failure, retries
+    exhausted) as a refusal; marker words alone would label a normal
+    answer that happens to say "not sure" as one."""
+    return intent == "out_of_scope" and any(
+        marker in draft.lower() for marker in _REFUSAL_MARKERS
+    )
+
+
 def build_graph(llm: AgentLLM, tools: list, shop: ShopData, retriever: BM25Retriever, checkpointer: Any = None):
     """Assemble the graph. ``llm`` follows the :class:`AgentLLM`
     protocol, so tests can pass a stub and production passes Gemini."""
@@ -203,7 +214,12 @@ def build_graph(llm: AgentLLM, tools: list, shop: ShopData, retriever: BM25Retri
             content=text,
             tool_calls=getattr(result, "tool_calls", None) or [],
         )
-        return {"draft": text, "messages": [cited], "policy_snippets": snippets}
+        return {
+            "draft": text,
+            "messages": [cited],
+            "policy_snippets": snippets,
+            "refused": is_refusal(state.get("intent", ""), text),
+        }
 
     def verify_node(state: AgentState) -> dict[str, Any]:
         draft = state.get("draft", "") or ""
@@ -229,8 +245,8 @@ def build_graph(llm: AgentLLM, tools: list, shop: ShopData, retriever: BM25Retri
                         f"draft contains a tracking number {number}, but "
                         "this order has no tracking number"
                     )
-        if state.get("intent") == "out_of_scope" and not any(
-            m in draft.lower() for m in _REFUSAL_MARKERS
+        if state.get("intent") == "out_of_scope" and not is_refusal(
+            "out_of_scope", draft
         ):
             issues.append(
                 "draft does not refuse or redirect an out-of-scope question"
@@ -260,7 +276,13 @@ def build_graph(llm: AgentLLM, tools: list, shop: ShopData, retriever: BM25Retri
             "If this is urgent, contact Cotopaxi through the contact "
             "form on cotopaxi.com."
         )
-        return {"escalated": True, "handoff": handoff, "draft": reply}
+        # Escalation is a handoff, not a refusal: refused stays False.
+        return {
+            "escalated": True,
+            "handoff": handoff,
+            "draft": reply,
+            "refused": False,
+        }
 
     # -- routers (conditional edges) ------------------------------------
 
@@ -326,6 +348,7 @@ def initial_state(ticket: str) -> dict[str, Any]:
         "verification": {},
         "retries": 0,
         "escalated": False,
+        "refused": False,
         "handoff": None,
         "route": "",
     }

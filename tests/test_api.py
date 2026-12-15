@@ -27,6 +27,7 @@ def test_create_ticket_order(api_client):
     assert "shipped" in body["reply"]
     assert body["verified"] is True
     assert body["escalated"] is False
+    assert body["refused"] is False
     assert body["thread_id"]
 
 
@@ -89,3 +90,31 @@ def test_list_products(api_client):
     resp = api_client.get("/products")
     assert resp.status_code == 200
     assert len(resp.json()) == 30
+
+
+def test_out_of_scope_ticket_is_structured_refusal(api_client):
+    resp = api_client.post(
+        "/tickets", json={"ticket": "What's the weather in Paris tomorrow?"}
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["intent"] == "out_of_scope"
+    assert body["refused"] is True
+    assert body["citations"] == []  # a refusal cites no source
+    assert body["escalated"] is False
+
+
+def test_refused_flag_resets_next_turn_same_thread(api_client):
+    first = api_client.post(
+        "/tickets", json={"ticket": "Do you accept Bitcoin?"}
+    )
+    assert first.json()["refused"] is True
+    thread_id = first.json()["thread_id"]
+    second = api_client.post(
+        "/chat",
+        json={"thread_id": thread_id, "message": "Where is my order #1002?"},
+    )
+    assert second.status_code == 200
+    # No stale refusal leaks from the previous turn.
+    assert second.json()["refused"] is False
+    assert "shipped" in second.json()["reply"]

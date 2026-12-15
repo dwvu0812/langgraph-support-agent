@@ -81,6 +81,10 @@ class AgentState(TypedDict, total=False):
     retries: int
     # True when the ticket was handed to a human.
     escalated: bool
+    # True when the reply is a refusal of an out-of-scope ticket.
+    # Structured, so clients/eval never parse the reply text to tell
+    # a refusal from an answer (same contract as the sibling repos).
+    refused: bool
     # Human handoff summary, only when escalated.
     handoff: dict[str, Any] | None
     # Last routing decision, for observability (e.g. "triage:order_status").
