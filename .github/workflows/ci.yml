@@ -20,9 +20,8 @@ jobs:
         run: python -m compileall main.py cli.py app scripts
       - name: Run tests
         run: pytest -q
-      - name: Run eval (offline, no API key needed)
-        run: python scripts/eval.py
-        continue-on-error: true
+      - name: Run eval gate (offline, measured floor 27/28)
+        run: python scripts/eval.py --min-pass 27
 
   docker:
     runs-on: ubuntu-latest
