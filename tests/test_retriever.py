@@ -102,22 +102,61 @@ def test_bigger_catalog_still_ranks_product_first(retriever):
 def test_accentless_query_matches_accented_product_name(retriever):
     # Customers type "Del Dia" without the accent. The tokenizer must
     # fold accents so the query token "dia" matches "Día" in the
-    # catalog. Retrieval recall: the 35L chunk is in the top 5.
-    # It does NOT rank top 3 — "del" / "dia" / "travel" / "pack"
-    # also match the 50L, 18L and Tasra Del Día products, and one
-    # rare token ("35l") cannot outvote four shared ones in BM25.
-    # The live agent resolves the tie with its structured product
-    # lookup (find_products); BM25 only has to recall the chunk.
-    # See also eval case del-dia-accent, which fails offline for
-    # exactly this reason and is verified live instead.
-    from app.retriever import _tokens
+    # catalog. Under BM25 alone the 35L chunk ranked 4th — "del" /
+    # "dia" / "travel" / "pack" also match the 50L, 18L and Tasra
+    # Del Día products, and one rare token ("35l") cannot outvote
+    # four shared ones — which is why eval case del-dia-accent used
+    # to fail offline. The heading rerank promotes it into the top 3:
+    # its heading is exactly "Allpa 35L Travel Pack". Pin both sides
+    # so the before/after stays measured, not remembered.
+    from app.retriever import _tokens, chunk_documents
 
     assert _tokens("Del Día") == _tokens("Del Dia")
     assert "dia" in _tokens("How much is the Allpa 35L Travel Pack - Del Dia?")
-    top = retriever.search(
-        "How much is the Allpa 35L Travel Pack - Del Dia?", top_k=5
+    query = "How much is the Allpa 35L Travel Pack - Del Dia?"
+
+    def has_35l(snippets):
+        return any(
+            "157.50" in s["text"] and "Allpa 35L Travel Pack" in s["text"]
+            for s in snippets
+        )
+
+    assert has_35l(retriever.search(query, top_k=3))
+    bm25_only = BM25Retriever(
+        chunk_documents(load_documents(ROOT / "docs")), heading_weight=0
     )
-    assert any(
-        "157.50" in s["text"] and "Allpa 35L Travel Pack" in s["text"]
-        for s in top
-    ), [s["text"][:80] for s in top]
+    assert not has_35l(bm25_only.search(query, top_k=3))
+    assert has_35l(bm25_only.search(query, top_k=5))
+
+
+def test_heading_match_outranks_body_mentions():
+    # A section *about* the query (heading match) must beat a chunk
+    # that merely mentions the words repeatedly in its body — the
+    # failure mode the heading rerank exists to fix.
+    chunks = [
+        (
+            "docs/a.md",
+            0,
+            "## Return window\n\n"
+            "You have 60 days from delivery to send items back "
+            "for a refund.",
+        ),
+        (
+            "docs/b.md",
+            0,
+            "## Shipping options\n\n"
+            + "Our return window policy is described elsewhere. " * 2,
+        ),
+        (
+            "docs/c.md",
+            0,
+            "## Warranty\n\n"
+            "Lifetime repairs on defects in materials and workmanship.",
+        ),
+    ]
+    ranked = BM25Retriever(chunks).search("return window")
+    assert ranked[0]["source"] == "docs/a.md"
+    # With the rerank disabled the body-heavy chunk wins, proving the
+    # bonus — not BM25 — does the work.
+    plain = BM25Retriever(chunks, heading_weight=0).search("return window")
+    assert plain[0]["source"] == "docs/b.md"

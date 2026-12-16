@@ -28,8 +28,11 @@ printed or logged).
 
 Exit code is 0 only when every case passes, unless ``--min-pass N``
 sets a regression floor: then exit 0 requires at least N passes. CI
-uses ``--min-pass 27`` (the measured offline score is 27/28; the one
-known miss is ``del-dia-accent``) instead of ``continue-on-error``,
+uses ``--min-pass 27`` (the measured offline score is 28/28 since the
+16/12 heading rerank closed the last miss, ``del-dia-accent``; the
+floor stays one below the measured score: CI red then means a real
+regression, not one case churning as the eval set grows)
+instead of ``continue-on-error``,
 which would stay green even if the eval collapsed to 0/28.
 """
 

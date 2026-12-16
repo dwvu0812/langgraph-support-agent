@@ -1,8 +1,9 @@
 """The eval exit-code gate: CI must fail on a real regression.
 
 Before --min-pass, CI ran the offline eval with continue-on-error
-because the measured score is 27/28, not 28/28 — so the step stayed
-green even if the eval collapsed. The gate pins the measured floor.
+because the measured score was 27/28, not 28/28 — so the step stayed
+green even if the eval collapsed. The gate pins a floor one below the
+measured 28/28 (heading rerank, 16/12).
 """
 
 import importlib.util

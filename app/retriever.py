@@ -11,6 +11,19 @@ Why BM25 instead of plain keyword overlap: raw overlap rewards long
 chunks and ignores that a rare word ("prepaid", "chargeback") is more
 informative than a common one ("order", "the"). BM25 fixes both with
 term-frequency saturation and inverse document frequency.
+
+Ranking is two-stage. BM25 recalls a candidate pool, then a rerank
+adds a heading bonus: a chunk's ``##`` heading is the author's own
+topical label for the section ("Allpa 35L Travel Pack", "Return
+window"), but plain BM25 scores it as ordinary body text, so a chunk
+that merely *mentions* the query words repeatedly can outrank the
+section actually *about* them. The bonus is field weighting in the
+BM25F spirit — query tokens found in the heading add their IDF again,
+scaled by ``heading_weight`` — not a second model: still deterministic,
+still offline, no cross-encoder download. Measured effect: the
+accent-less "Allpa 35L Travel Pack - Del Dia" query, whose right chunk
+ranked 4th under BM25 alone (the Del Día product line shares four
+tokens with three sibling products), now recalls it in the top 3.
 """
 
 from __future__ import annotations
@@ -130,18 +143,35 @@ def _split_sections(text: str) -> list[str]:
     return [s for s in sections if s]
 
 
+def _heading_tokens(text: str) -> frozenset[str]:
+    """Tokens of the chunk's ``##`` heading lines (usually one)."""
+    tokens: set[str] = set()
+    for line in text.split("\n"):
+        if line.startswith("## "):
+            tokens.update(_tokens(line[3:]))
+    return frozenset(tokens)
+
+
 class BM25Retriever:
-    """Rank chunks with BM25. ``search`` returns the top-k with scores."""
+    """Rank chunks with BM25 + heading rerank.
+
+    ``search`` returns the top-k with final scores (BM25 + heading
+    bonus). ``heading_weight=0`` disables the rerank, which is how the
+    tests pin the before/after ranking.
+    """
 
     def __init__(
         self,
         chunks: list[tuple[str, int, str]],
         k1: float = 1.5,
         b: float = 0.75,
+        heading_weight: float = 0.5,
     ) -> None:
         self._chunks = chunks
         self._k1 = k1
         self._b = b
+        self._heading_weight = heading_weight
+        self._heading_tokens = [_heading_tokens(text) for _, _, text in chunks]
         self._doc_tokens = [_tokens(text) for _, _, text in chunks]
         self._doc_len = [len(t) for t in self._doc_tokens]
         self._avg_len = (
@@ -178,10 +208,33 @@ class BM25Retriever:
                 score += self._idf(token) * f * (self._k1 + 1) / denom
             scored.append((score, i))
         scored.sort(reverse=True)
+        # Rerank a candidate pool wider than top_k: the heading bonus
+        # can only promote a chunk BM25 already recalled, so the pool
+        # must reach past the chunks that share the query's common
+        # tokens. 6x top_k (min 18) covers the observed 4th-place
+        # miss with room to spare while keeping rerank cost bounded.
+        pool = [(score, i) for score, i in scored if score > 0][
+            : max(6 * top_k, 18)
+        ]
+        query_set = set(query_tokens)
+        reranked = [
+            (
+                score
+                + self._heading_weight
+                * sum(
+                    self._idf(token)
+                    for token in query_set & self._heading_tokens[i]
+                ),
+                score,
+                i,
+            )
+            for score, i in pool
+        ]
+        # Final score desc, then raw BM25 desc, then chunk order:
+        # fully deterministic, including exact ties.
+        reranked.sort(key=lambda item: (-item[0], -item[1], item[2]))
         results: list[PolicySnippet] = []
-        for score, i in scored[:top_k]:
-            if score <= 0:
-                continue
+        for score, _bm25, i in reranked[:top_k]:
             source, chunk_index, text = self._chunks[i]
             results.append(
                 {"source": source, "chunk": chunk_index, "text": text, "score": score}

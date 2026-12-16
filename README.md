@@ -34,7 +34,7 @@ project notes):
 | --- | --- | --- |
 | **LangGraph** (required, not nice-to-have) | Xpert Development Full-Stack AI Engineer; Lead AI Solutions Engineer (Upwork); Senior RAG Engineer (Upwork); Shopify RAG chatbot (Upwork, $500); NVIDIA AI PoC (Upwork) | The whole repo — `StateGraph`, nodes, conditional edges, checkpointer |
 | Multi-step agent with tool calling | Senior RAG Engineer; Lead AI Solutions Engineer | `draft_reply` binds 3 tools, ReAct loop via `ToolNode` |
-| RAG with citations | Xpert; Lead AI Solutions; Shopify $500 | BM25 retrieval over `docs/` + deterministic citation tags |
+| RAG with citations | Xpert; Lead AI Solutions; Shopify $500 | BM25 + heading-rerank retrieval over `docs/` + deterministic citation tags |
 | Evals with measured numbers | Concurrences Junior AI Full-Stack (eval focus) | `scripts/eval.py`, 28 tickets, see below |
 | FastAPI + Docker + CI | Senior RAG Engineer; NVIDIA PoC | `main.py`, `Dockerfile`, `.github/workflows/ci.yml` |
 | LLM streaming / structured output | Lead AI Solutions; Senior RAG | Structured-output triage (`TriageResult`); `POST /tickets/stream` SSE — one `node` progress event per graph node, then a `done` event with the full verified reply |
@@ -58,7 +58,7 @@ ticket ──► triage ──┬──► lookup_order ──────┐
 | --- | --- | --- |
 | `triage` | LLM structured output → intent / urgency / order id (`TriageResult` Pydantic schema, never free text) | Routing decisions must be typed and testable |
 | `lookup_order` | Deterministic order lookup from `data/orders.json` | Facts come from data, never from the model — the model cannot invent a tracking number |
-| `retrieve_policy` | Deterministic BM25 over `docs/` + intent-aware query expansion (see below) | Same reason: retrieval is owned by the system, not the LLM |
+| `retrieve_policy` | Deterministic BM25 + heading rerank over `docs/` + intent-aware query expansion (see below) | Same reason: retrieval is owned by the system, not the LLM |
 | `draft_reply` | LLM reply with 3 tools bound (ReAct loop) | The only node allowed to write prose |
 | `tools` | LangGraph `ToolNode` — executes the LLM's tool calls | Standard ReAct; the LLM re-checks facts it is missing |
 | `verify_reply` | Deterministic checks: order id + status present, no invented tracking number, out-of-scope questions refused, draft non-empty | A second LLM call cannot be trusted to check the first — checks are code |
@@ -75,7 +75,7 @@ earlier turn instead of asking for the number again. Verified by
 `test_memory_across_turns_same_thread`,
 `test_memory_survives_a_new_graph_instance`, and the multi-turn eval case.
 
-**Tools (all deterministic):** `lookup_order`, `search_policy` (BM25),
+**Tools (all deterministic):** `lookup_order`, `search_policy` (BM25 + heading rerank),
 `get_product_info`. The graph calls the first two from the triage result;
 the draft LLM can call any of the three again when it needs a fact the
 pre-fetch did not cover.
@@ -98,14 +98,18 @@ knowing:
   full-name match over short-name matches — "Coraza Suitcase - Medium
   Checked" used to lose to the Carry On, which the catalog lists first.
 - *Accents are folded at tokenization:* "Del Dia" matches "Del Día"
-  (customers type product names without diacritics). One hard limit
-  remains: "Del Día" is a whole product line, so a query naming it
-  matches the 50L, 18L and Tasra Del Día products as well as the 35L
-  the customer meant — one rare token ("35l") cannot outvote four
-  shared ones in BM25, and the right chunk ranks 4th. The live agent
-  resolves the tie with its structured product lookup; BM25 only has
-  to recall the chunk (see eval case `del-dia-accent`, which fails
-  offline for exactly this reason).
+  (customers type product names without diacritics).
+- *Heading rerank (field weighting, BM25F-lite):* BM25 recalls a
+  candidate pool, then query tokens found in a chunk's `##` heading
+  add their IDF again (×0.5). A heading is the author's topical
+  label, but plain BM25 scores it as body text, so a chunk that
+  merely mentions the query words can outrank the section about
+  them. This closed the last offline eval miss: "Allpa 35L Travel
+  Pack - Del Dia" ranked the right chunk 4th under BM25 alone (the
+  Del Día line shares four tokens with three sibling products; one
+  rare token, "35l", cannot outvote them) and top-3 with the rerank
+  — offline eval 27/28 → 28/28, before/after pinned in
+  `test_retriever.py` via `heading_weight=0`.
 - *Chunking is heading-first:* one `##` section per chunk; the source
   line + title before the first heading folds into the first section
   instead of becoming its own chunk (as a standalone chunk it matched
@@ -149,8 +153,8 @@ model answers the same fact in different words.
 
 | Run | Result |
 | --- | --- |
-| `pytest` (68 tests) | **68 passed** |
-| Offline eval — keyword agent, no key | **27/28 = 96%** (only `del-dia-accent` — see below) |
+| `pytest` (69 tests) | **69 passed** |
+| Offline eval — keyword agent, no key | **28/28 = 100%** (16/12 heading rerank closed the last miss, `del-dia-accent` — see below; was 27/28) |
 | Live eval, in-process — Gemini `gemini-3.5-flash-lite`, 25 tickets | **22/25 = 88%** (3 correct replies, scorer-phrasing misses — see below; fixed after) |
 | Live eval, in-process — Gemini, 28 tickets | **25/28 = 89%** (3 correct replies, scorer/verifier phrasing gaps — see below; fixed after) |
 | Live eval, in-process — Gemini, 28 tickets, re-run | **27/28 = 96%** (only `payment-bitcoin` — correct refusal, scorer lacked "doesn't cover"; fixed after; targeted CLI check after the fix returns "not covered in our policies" and would pass — no third full re-run, quota) |
@@ -184,12 +188,13 @@ cases' expected lists gained the exact phrasings. The re-run then
 passed all three; the one remaining miss, `payment-bitcoin`, is the
 same pattern once more ("doesn't cover" vs "does not cover").
 
-**Offline miss (27/28):** `del-dia-accent` only. BM25 ranks the Allpa
-35L chunk 4th for the accent-less query — "del" / "dia" / "travel" /
-"pack" also match the 50L, 18L and Tasra Del Día products, and one rare
-token ("35l") cannot outvote four shared ones. The live agent resolves
-the tie with its structured product lookup (`find_products`); BM25 only
-has to recall the chunk (asserted in `test_retriever.py`).
+**Offline miss, closed 16/12 (27/28 → 28/28):** `del-dia-accent` was
+the only miss. BM25 ranked the Allpa 35L chunk 4th for the accent-less
+query — "del" / "dia" / "travel" / "pack" also match the 50L, 18L and
+Tasra Del Día products, and one rare token ("35l") cannot outvote four
+shared ones. The heading rerank (above) promotes it into the top 3;
+both rankings are asserted in `test_retriever.py` so the fix stays
+measured. The live rows above predate the rerank and were not re-run.
 
 Earlier live runs scored 11/16 and 15/16 while the agent was being fixed —
 three real bugs the eval caught, not hidden: (1) Gemini 3.x returns message
@@ -330,14 +335,14 @@ app/
   state.py              AgentState (TypedDict, add_messages reducer), TriageResult
   llm.py                AgentLLM protocol; GeminiAgentLLM + KeywordAgentLLM; extract_text
   tools.py              lookup_order, search_policy, get_product_info
-  retriever.py          BM25 + stopwords + light stemming + section-aware chunking
+  retriever.py          BM25 + heading rerank + stopwords + light stemming + section-aware chunking
   shopdata.py           Real Cotopaxi catalog + TEST orders, order/product summaries (in_stock, never invented quantities)
   memory.py             SqliteSaver checkpointer (held open in the lifespan)
 data/                   orders.json (8 TEST orders), products.json (30 real products), real-source/ (SOURCE.md + raw fetches as evidence)
 docs/                   faq.md, products.md, returns.md, shipping.md, warranty.md, size-guide.md, care.md (real Cotopaxi policy extracts)
 scripts/eval.py         28-ticket eval (offline / --live / --url)
 scripts/eval_cases.json Eval set (fact + citation + intent + escalation per case)
-tests/                  68 tests: tools, retriever, graph (routing/retry/memory), API, shopdata (30-product catalog shape, out-of-stock set, find_products exact-first), MCP server (7 tests incl. stdio end-to-end)
+tests/                  69 tests: tools, retriever, graph (routing/retry/memory), API, shopdata (30-product catalog shape, out-of-stock set, find_products exact-first), MCP server (7 tests incl. stdio end-to-end)
 Dockerfile              python:3.12-slim, $PORT, healthcheck, non-root user
 entrypoint.sh           uvicorn on ${PORT:-8000}
 docker-compose.yml      THREADS_DB volume, docs/data read-only mounts
@@ -346,6 +351,7 @@ docker-compose.yml      THREADS_DB volume, docs/data read-only mounts
 
 ## Next steps (named in real jobs, out of scope for v1)
 
-- **Hybrid retrieval** (BM25 + embeddings + rerank) — Senior RAG Engineer
-  lists hybrid retrieval and reranking; the dense leg already exists in
-  the sibling RAG repo.
+- **Hybrid retrieval** (BM25 + embeddings) — Senior RAG Engineer lists
+  hybrid retrieval; the rerank stage landed 16/12 (heading field
+  weighting, above), the dense leg already exists in the sibling RAG
+  repo and is the remaining piece here.
