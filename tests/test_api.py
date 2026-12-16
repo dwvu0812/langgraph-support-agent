@@ -118,3 +118,64 @@ def test_refused_flag_resets_next_turn_same_thread(api_client):
     # No stale refusal leaks from the previous turn.
     assert second.json()["refused"] is False
     assert "shipped" in second.json()["reply"]
+
+
+def _parse_sse(text):
+    """[(event, payload_dict), ...] from a Server-Sent Events body."""
+    import json
+
+    events = []
+    for block in text.strip().split("\n\n"):
+        event, data = None, None
+        for line in block.splitlines():
+            if line.startswith("event: "):
+                event = line[len("event: "):]
+            elif line.startswith("data: "):
+                data = json.loads(line[len("data: "):])
+        events.append((event, data))
+    return events
+
+
+def test_ticket_stream_emits_node_progress_then_done(api_client):
+    resp = api_client.post(
+        "/tickets/stream", json={"ticket": "Where is my order #1002?"}
+    )
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/event-stream")
+    events = _parse_sse(resp.text)
+    node_events = [data for event, data in events if event == "node"]
+    nodes = [data["node"] for data in node_events]
+    # Real graph progress, in run order — triage first, verify last.
+    assert nodes[0] == "triage"
+    assert "lookup_order" in nodes
+    assert nodes[-1] == "verify_reply"
+    assert node_events[0]["intent"] == "order_status"
+    # Progress events carry no draft text; the reply arrives verified,
+    # once, in "done" — same shape POST /tickets returns.
+    assert all("draft" not in data and "reply" not in data for data in node_events)
+    assert events[-1][0] == "done"
+    done = events[-1][1]
+    assert done["order"]["id"] == "1002"
+    assert "shipped" in done["reply"]
+    assert done["verified"] is True
+    assert done["refused"] is False
+    assert done["thread_id"]
+
+
+def test_ticket_stream_refusal_is_structured_in_done(api_client):
+    resp = api_client.post(
+        "/tickets/stream",
+        json={"ticket": "What's the weather in Paris tomorrow?"},
+    )
+    assert resp.status_code == 200
+    events = _parse_sse(resp.text)
+    assert events[-1][0] == "done"
+    done = events[-1][1]
+    assert done["intent"] == "out_of_scope"
+    assert done["refused"] is True
+    assert done["citations"] == []
+
+
+def test_ticket_stream_blank_is_422(api_client):
+    assert api_client.post("/tickets/stream", json={"ticket": "   "}).status_code == 422
+    assert api_client.post("/tickets/stream", json={}).status_code == 422

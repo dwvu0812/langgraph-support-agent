@@ -35,6 +35,9 @@ Run it
 Then ``GET /health`` and::
 
     POST /tickets {"ticket": "Where is my order #1002?"}
+    POST /tickets/stream  (same body; SSE: one "node" event per graph
+                           node as it finishes, then a "done" event
+                           carrying the full TicketResponse)
     POST /chat    {"thread_id": "<id from /tickets>", "message": "And the tracking number?"}
 
 The second message is answered from memory: the agent already knows
@@ -57,10 +60,10 @@ from typing import Any
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 
-from app.graph import build_graph, get_thread_messages, run_ticket
+from app.graph import build_graph, get_thread_messages, run_ticket, stream_ticket
 from app.llm import make_llm
 from app.memory import get_checkpointer
 from app.retriever import BM25Retriever, chunk_documents, load_documents
@@ -267,7 +270,7 @@ _rate_hits: dict[str, list[float]] = {}
 
 @app.middleware("http")
 async def rate_limit_middleware(request: Request, call_next):
-    if request.url.path not in ("/tickets", "/chat"):
+    if request.url.path not in ("/tickets", "/tickets/stream", "/chat"):
         return await call_next(request)
     client_ip = request.client.host if request.client else "unknown"
     now = time.monotonic()
@@ -384,6 +387,75 @@ def create_ticket(payload: TicketRequest):
         state.get("retries", 0),
     )
     return _to_response(thread_id, state)
+
+
+def _sse(event: str, payload: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+# State keys safe and useful as live progress. The draft text, the full
+# order record and the message history stay out of progress events —
+# they arrive once, verified, in the final "done" payload.
+_PROGRESS_KEYS = ("intent", "urgency", "route", "order_id", "escalated", "refused", "retries")
+
+
+def _progress_payload(node: str, update: dict[str, Any]) -> dict[str, Any]:
+    payload: dict[str, Any] = {"node": node}
+    for key in _PROGRESS_KEYS:
+        if key in update:
+            payload[key] = update[key]
+    verification = update.get("verification") or {}
+    if "passed" in verification:
+        payload["verified"] = bool(verification["passed"])
+    snippets = update.get("policy_snippets") or []
+    if snippets:
+        payload["sources"] = [s["source"] for s in snippets]
+    return payload
+
+
+@app.post("/tickets/stream")
+def create_ticket_stream(payload: TicketRequest):
+    """Same ticket as ``POST /tickets``, streamed as Server-Sent Events.
+
+    A ticket is up to two LLM calls plus a verify retry; without
+    streaming the client stares at a spinner for all of it. Events:
+    ``node`` per graph node as it finishes (triage routed it, order
+    found, draft written, verified — progress only, no draft text),
+    then one ``done`` event carrying the full ``TicketResponse``,
+    identical to what ``POST /tickets`` returns. A failure mid-run is
+    an ``error`` event: the 200 and its headers are already sent, so
+    the stream itself has to say it broke.
+    """
+    agent = get_agent()
+    thread_id = payload.thread_id or str(uuid.uuid4())
+
+    def events():
+        # The checkpointer holds one connection: hold the agent lock
+        # for the whole stream, not just until the response starts.
+        with _agent_lock:
+            try:
+                for node, update in stream_ticket(agent, payload.ticket, thread_id):
+                    if node == "__done__":
+                        response = _to_response(thread_id, update)
+                        logger.info(
+                            "ticket(stream) thread=%s intent=%s escalated=%s retries=%d",
+                            thread_id,
+                            response.intent,
+                            response.escalated,
+                            response.retries,
+                        )
+                        yield _sse("done", response.model_dump())
+                    else:
+                        yield _sse("node", _progress_payload(node, update))
+            except Exception:
+                logger.exception("ticket stream failed thread=%s", thread_id)
+                yield _sse("error", {"detail": "internal error", "thread_id": thread_id})
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post("/chat", response_model=TicketResponse)

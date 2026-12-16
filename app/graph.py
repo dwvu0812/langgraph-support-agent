@@ -24,6 +24,7 @@ agent remembers across turns.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from typing import Any, cast
 
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -359,6 +360,28 @@ def run_ticket(graph: Any, ticket: str, thread_id: str) -> dict[str, Any]:
     state. Same ``thread_id`` = same conversation = memory."""
     config = {"configurable": {"thread_id": thread_id}}
     return graph.invoke(initial_state(ticket), config=config)
+
+
+def stream_ticket(
+    graph: Any, ticket: str, thread_id: str
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Run one turn, yielding ``(node, state_update)`` as each node
+    finishes, then a final ``("__done__", final_state)``.
+
+    A ticket can take two LLM calls plus a verify retry; a client that
+    only gets the final reply sees a spinner for all of it. Streaming
+    the node updates (triage routed it, order found, draft written,
+    verified) lets the UI show real progress instead. The final state
+    is read back from the checkpointer, so it is exactly what
+    :func:`run_ticket` would have returned — same thread, same memory.
+    """
+    config = {"configurable": {"thread_id": thread_id}}
+    for chunk in graph.stream(
+        initial_state(ticket), config=config, stream_mode="updates"
+    ):
+        for node, update in chunk.items():
+            yield node, update or {}
+    yield "__done__", graph.get_state(config).values
 
 
 def get_thread_messages(graph: Any, thread_id: str) -> list[dict[str, str]]:

@@ -37,7 +37,7 @@ project notes):
 | RAG with citations | Xpert; Lead AI Solutions; Shopify $500 | BM25 retrieval over `docs/` + deterministic citation tags |
 | Evals with measured numbers | Concurrences Junior AI Full-Stack (eval focus) | `scripts/eval.py`, 28 tickets, see below |
 | FastAPI + Docker + CI | Senior RAG Engineer; NVIDIA PoC | `main.py`, `Dockerfile`, `.github/workflows/ci.yml` |
-| LLM streaming / structured output | Lead AI Solutions; Senior RAG | Structured-output triage (`TriageResult`); streaming is a Next step, not v1 |
+| LLM streaming / structured output | Lead AI Solutions; Senior RAG | Structured-output triage (`TriageResult`); `POST /tickets/stream` SSE — one `node` progress event per graph node, then a `done` event with the full verified reply |
 | MCP server | Senior RAG Engineer; Phantom AI Engineer; Pearster Senior Agentic AI Engineer | `mcp_server.py` (FastMCP, stdio) — the 3 tools, no LLM needed |
 
 ## How it works
@@ -149,7 +149,7 @@ model answers the same fact in different words.
 
 | Run | Result |
 | --- | --- |
-| `pytest` (65 tests) | **65 passed** |
+| `pytest` (68 tests) | **68 passed** |
 | Offline eval — keyword agent, no key | **27/28 = 96%** (only `del-dia-accent` — see below) |
 | Live eval, in-process — Gemini `gemini-3.5-flash-lite`, 25 tickets | **22/25 = 88%** (3 correct replies, scorer-phrasing misses — see below; fixed after) |
 | Live eval, in-process — Gemini, 28 tickets | **25/28 = 89%** (3 correct replies, scorer/verifier phrasing gaps — see below; fixed after) |
@@ -265,6 +265,14 @@ uvicorn main:app --reload
 - `GET /health`, `GET /ready` (reports `gemini` or `keyword` mode)
 - `POST /tickets {"ticket": "Where is my order #1002?"}` → reply + intent,
   citations, order record, `verified` + `refused` flags, `mode`
+- `POST /tickets/stream` (same body) → Server-Sent Events: a `node`
+  progress event as each graph node finishes (triage routed it, order
+  found, draft written, verified — no draft text in progress events),
+  then one `done` event carrying the same payload as `POST /tickets`.
+  A ticket is up to two LLM calls plus a verify retry; streaming shows
+  real progress instead of a spinner. `curl -N -X POST
+  localhost:8000/tickets/stream -H 'Content-Type: application/json' -d
+  '{"ticket": "Where is my order #1002?"}'`
 - `POST /chat {"thread_id": "<id>", "message": "And the tracking number?"}` →
   follow-up from memory
 - `GET /threads/{thread_id}` → conversation history
@@ -315,10 +323,10 @@ contains bracketed IPv6 entries that httpx cannot parse.
 ## Files
 
 ```
-main.py                 FastAPI: /tickets, /chat, /threads/{id}, /orders/{id}, /products
+main.py                 FastAPI: /tickets, /tickets/stream (SSE), /chat, /threads/{id}, /orders/{id}, /products
 cli.py                  CLI entrypoint
 app/
-  graph.py              StateGraph: 7 nodes, 3 routers, run_ticket, thread history
+  graph.py              StateGraph: 7 nodes, 3 routers, run_ticket, stream_ticket, thread history
   state.py              AgentState (TypedDict, add_messages reducer), TriageResult
   llm.py                AgentLLM protocol; GeminiAgentLLM + KeywordAgentLLM; extract_text
   tools.py              lookup_order, search_policy, get_product_info
@@ -329,7 +337,7 @@ data/                   orders.json (8 TEST orders), products.json (30 real prod
 docs/                   faq.md, products.md, returns.md, shipping.md, warranty.md, size-guide.md, care.md (real Cotopaxi policy extracts)
 scripts/eval.py         28-ticket eval (offline / --live / --url)
 scripts/eval_cases.json Eval set (fact + citation + intent + escalation per case)
-tests/                  65 tests: tools, retriever, graph (routing/retry/memory), API, shopdata (30-product catalog shape, out-of-stock set, find_products exact-first), MCP server (7 tests incl. stdio end-to-end)
+tests/                  68 tests: tools, retriever, graph (routing/retry/memory), API, shopdata (30-product catalog shape, out-of-stock set, find_products exact-first), MCP server (7 tests incl. stdio end-to-end)
 Dockerfile              python:3.12-slim, $PORT, healthcheck, non-root user
 entrypoint.sh           uvicorn on ${PORT:-8000}
 docker-compose.yml      THREADS_DB volume, docs/data read-only mounts
@@ -338,7 +346,6 @@ docker-compose.yml      THREADS_DB volume, docs/data read-only mounts
 
 ## Next steps (named in real jobs, out of scope for v1)
 
-- **Streaming** (`/tickets` SSE) — Lead AI Solutions lists LLM streaming.
 - **Hybrid retrieval** (BM25 + embeddings + rerank) — Senior RAG Engineer
   lists hybrid retrieval and reranking; the dense leg already exists in
   the sibling RAG repo.
