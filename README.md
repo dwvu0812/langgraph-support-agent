@@ -153,7 +153,8 @@ model answers the same fact in different words.
 
 | Run | Result |
 | --- | --- |
-| `pytest` (69 tests) | **69 passed** |
+| `pytest` (72 tests) | **72 passed** |
+| Offline latency bench — keyword agent, 5 passes over the 28 eval tickets (150 turns, follow-ups counted separately), 17/12 | **median 6.61 ms, p95 8.67 ms, max 10.06 ms per ticket** (`scripts/bench.py`; deterministic path only — triage/routing/retrieval/verify, no LLM call; machine-dependent, order-of-magnitude) |
 | Offline eval — keyword agent, no key | **28/28 = 100%** (16/12 heading rerank closed the last miss, `del-dia-accent` — see below; was 27/28) |
 | Live eval, in-process — Gemini `gemini-3.5-flash-lite`, 25 tickets | **22/25 = 88%** (3 correct replies, scorer-phrasing misses — see below; fixed after) |
 | Live eval, in-process — Gemini, 28 tickets | **25/28 = 89%** (3 correct replies, scorer/verifier phrasing gaps — see below; fixed after) |
@@ -168,6 +169,7 @@ python scripts/eval.py                 # offline (exit 0 only at 28/28)
 python scripts/eval.py --min-pass 27   # CI regression gate (measured floor)
 python scripts/eval.py --live          # live, in-process
 python scripts/eval.py --url http://127.0.0.1:8000   # live, over HTTP
+python scripts/bench.py                # offline per-ticket latency (median/p95/max)
 ```
 
 **What the 25- and 28-ticket live runs missed (all correct replies,
@@ -254,7 +256,7 @@ the returns doc for the raw jacket query were updated to say so
 honestly instead of pretending raw BM25 ranks it first.
 
 **Not measured / not claimed:** no live Shopify connection (test
-orders only); latency and cost per ticket were not benchmarked; in `keyword` fallback
+orders only); live Gemini latency and cost per ticket were not benchmarked (the offline deterministic path is: median 6.61 ms / p95 8.67 ms, `scripts/bench.py`); in `keyword` fallback
 mode the draft answers from BM25 snippets only (no structured product
 lookup), so a near-identical product name can mis-rank there — the
 Gemini mode resolves it with tools. `ruff check` and `mypy` are clean.
@@ -341,8 +343,9 @@ app/
 data/                   orders.json (8 TEST orders), products.json (30 real products), real-source/ (SOURCE.md + raw fetches as evidence)
 docs/                   faq.md, products.md, returns.md, shipping.md, warranty.md, size-guide.md, care.md (real Cotopaxi policy extracts)
 scripts/eval.py         28-ticket eval (offline / --live / --url)
+scripts/bench.py        offline per-ticket latency bench (median/p95/max, nearest-rank)
 scripts/eval_cases.json Eval set (fact + citation + intent + escalation per case)
-tests/                  69 tests: tools, retriever, graph (routing/retry/memory), API, shopdata (30-product catalog shape, out-of-stock set, find_products exact-first), MCP server (7 tests incl. stdio end-to-end)
+tests/                  72 tests: tools, retriever, graph (routing/retry/memory), API, shopdata (30-product catalog shape, out-of-stock set, find_products exact-first), MCP server (7 tests incl. stdio end-to-end)
 Dockerfile              python:3.12-slim, $PORT, healthcheck, non-root user
 entrypoint.sh           uvicorn on ${PORT:-8000}
 docker-compose.yml      THREADS_DB volume, docs/data read-only mounts
