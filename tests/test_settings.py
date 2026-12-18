@@ -1,0 +1,77 @@
+"""Operator settings must actually take effect.
+
+Regression cover for dead config: ``MAX_TICKET_LENGTH``,
+``GEMINI_MODEL`` and ``LLM_TIMEOUT_SECONDS`` were documented in
+``.env.example`` and parsed into ``Settings`` but never wired into
+the request models or the LLM builder, so setting them changed
+nothing (the ticket cap was a hardcoded 2000).
+"""
+
+from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
+
+import app.llm as llm_module
+import main as app_main
+from main import ChatRequest, Settings, TicketRequest
+
+
+def test_default_cap_rejects_over_2000() -> None:
+    assert TicketRequest(ticket="x" * 2000).ticket == "x" * 2000
+    with pytest.raises(ValidationError):
+        TicketRequest(ticket="x" * 2001)
+
+
+def test_lowered_cap_applies_to_ticket_and_chat(monkeypatch) -> None:
+    monkeypatch.setattr(app_main.settings, "max_ticket_length", 10)
+    assert TicketRequest(ticket="x" * 10).ticket == "x" * 10
+    with pytest.raises(ValidationError, match="MAX_TICKET_LENGTH"):
+        TicketRequest(ticket="x" * 11)
+    with pytest.raises(ValidationError, match="MAX_TICKET_LENGTH"):
+        ChatRequest(thread_id="t1", message="x" * 11)
+
+
+def test_raised_cap_allows_longer_than_old_hardcoded_limit(monkeypatch) -> None:
+    monkeypatch.setattr(app_main.settings, "max_ticket_length", 5000)
+    assert len(TicketRequest(ticket="x" * 3000).ticket) == 3000
+
+
+def test_cap_enforced_over_http(api_client, monkeypatch) -> None:
+    monkeypatch.setattr(app_main.settings, "max_ticket_length", 10)
+    resp = api_client.post("/tickets", json={"ticket": "x" * 11})
+    assert resp.status_code == 422
+
+
+def test_settings_read_env(monkeypatch) -> None:
+    monkeypatch.setenv("MAX_TICKET_LENGTH", "123")
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", "7")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-test-model")
+    settings = Settings()
+    assert settings.max_ticket_length == 123
+    assert settings.llm_timeout_seconds == 7
+    assert settings.gemini_model == "gemini-test-model"
+
+
+@pytest.mark.parametrize(
+    "env", ["MAX_TICKET_LENGTH", "LLM_TIMEOUT_SECONDS", "RATE_LIMIT_PER_MINUTE"]
+)
+def test_non_positive_settings_fail_at_startup(monkeypatch, env: str) -> None:
+    monkeypatch.setenv(env, "0")
+    with pytest.raises(ValueError, match="must be >= 1"):
+        Settings()
+
+
+def test_make_llm_passes_model_and_timeout(monkeypatch) -> None:
+    captured: dict = {}
+
+    class FakeGemini:
+        def __init__(self, **kwargs) -> None:
+            captured.update(kwargs)
+
+    monkeypatch.setattr(llm_module, "load_gemini_key", lambda: "fake-key")
+    monkeypatch.setattr(llm_module, "GeminiAgentLLM", FakeGemini)
+    _, mode = llm_module.make_llm(tools=[], model="gemini-test-model", timeout=7)
+    assert mode == "gemini"
+    assert captured["model"] == "gemini-test-model"
+    assert captured["timeout"] == 7

@@ -329,10 +329,22 @@ def load_gemini_key() -> str | None:
         return None
 
 
-def make_llm(tools: list | None = None) -> tuple[AgentLLM, str]:
+def make_llm(
+    tools: list | None = None,
+    model: str = "gemini-3.5-flash-lite",
+    timeout: int = 60,
+) -> tuple[AgentLLM, str]:
     """Build the best available LLM. Returns ``(llm, mode)`` where mode
-    is ``'gemini'`` or ``'keyword'`` (deterministic fallback)."""
+    is ``'gemini'`` or ``'keyword'`` (deterministic fallback).
+
+    ``model``/``timeout`` come from the caller's settings
+    (``GEMINI_MODEL`` / ``LLM_TIMEOUT_SECONDS`` in the API service);
+    the defaults keep the CLI and eval script on the previous values.
+    """
     key = load_gemini_key()
     if key:
-        return GeminiAgentLLM(api_key=key, tools=tools), "gemini"
+        return (
+            GeminiAgentLLM(api_key=key, model=model, tools=tools, timeout=timeout),
+            "gemini",
+        )
     return KeywordAgentLLM(), "keyword"

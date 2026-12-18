@@ -130,6 +130,15 @@ class Settings:
     )
     log_level: str = field(default_factory=lambda: os.getenv("LOG_LEVEL", "INFO"))
 
+    def __post_init__(self) -> None:
+        # A non-positive cap/timeout is an operator error: fail at
+        # startup instead of rejecting every ticket (or timing out
+        # every LLM call) at request time.
+        names = ("max_ticket_length", "rate_limit_per_minute", "llm_timeout_seconds")
+        for name in names:
+            if getattr(self, name) < 1:
+                raise ValueError(f"{name} must be >= 1, got {getattr(self, name)}")
+
 
 settings = Settings()
 logger.setLevel(settings.log_level.upper())
@@ -155,7 +164,9 @@ async def lifespan(app: FastAPI):
             chunk_documents(load_documents(settings.docs_dir))
         )
         tools = make_tools(shop, retriever)
-        llm, mode = make_llm(tools)
+        llm, mode = make_llm(
+            tools, model=settings.gemini_model, timeout=settings.llm_timeout_seconds
+        )
         _agent = build_graph(llm, tools, shop, retriever, checkpointer=checkpointer)
         _agent_mode = mode
         _shop = shop
@@ -181,29 +192,43 @@ def get_shop() -> ShopData:
 # ---------------------------------------------------------------------------
 
 
+def _validate_message_text(value: str, field_name: str) -> str:
+    """Strip, reject blanks, and enforce the configured length cap.
+
+    The cap is ``settings.max_ticket_length`` (``MAX_TICKET_LENGTH``),
+    not a hardcoded Field limit — an operator who lowers it to bound
+    LLM cost, or raises it for long tickets, must see it take effect.
+    """
+    value = value.strip()
+    if not value:
+        raise ValueError(f"{field_name} must not be blank")
+    if len(value) > settings.max_ticket_length:
+        raise ValueError(
+            f"{field_name} exceeds MAX_TICKET_LENGTH "
+            f"({settings.max_ticket_length} characters)"
+        )
+    return value
+
+
 class TicketRequest(BaseModel):
-    ticket: str = Field(min_length=1, max_length=2000)
+    ticket: str = Field(min_length=1)
     thread_id: str | None = None
     customer: str | None = None
 
     @field_validator("ticket")
     @classmethod
-    def ticket_must_not_be_blank(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("ticket must not be blank")
-        return value.strip()
+    def ticket_must_be_valid(cls, value: str) -> str:
+        return _validate_message_text(value, "ticket")
 
 
 class ChatRequest(BaseModel):
     thread_id: str = Field(min_length=1)
-    message: str = Field(min_length=1, max_length=2000)
+    message: str = Field(min_length=1)
 
     @field_validator("message")
     @classmethod
-    def message_must_not_be_blank(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("message must not be blank")
-        return value.strip()
+    def message_must_be_valid(cls, value: str) -> str:
+        return _validate_message_text(value, "message")
 
 
 class Citation(BaseModel):
