@@ -99,6 +99,39 @@ def test_escalation_handoff_context_via_api(api_client):
     assert body["order"] is None
 
 
+def test_escalation_reply_in_thread_and_followup(api_client):
+    # The handoff reply must be in the thread history a client reads
+    # back, and still there after a follow-up turn — before the fix
+    # /threads showed only the customer's complaint.
+    resp = api_client.post(
+        "/tickets",
+        json={
+            "ticket": "My order #1002 arrived damaged for the third time. "
+            "I want a manager now."
+        },
+    )
+    body = resp.json()
+    assert body["escalated"] is True
+    thread_id = body["thread_id"]
+    messages = api_client.get(f"/threads/{thread_id}").json()["messages"]
+    assert [m["role"] for m in messages] == ["user", "assistant"]
+    assert messages[1]["content"] == body["reply"]
+
+    follow = api_client.post(
+        "/chat",
+        json={"thread_id": thread_id, "message": "Where is my order #1002?"},
+    )
+    assert follow.status_code == 200
+    messages = api_client.get(f"/threads/{thread_id}").json()["messages"]
+    assert [m["role"] for m in messages] == [
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+    ]
+    assert messages[1]["content"] == body["reply"]
+
+
 def test_get_order(api_client):
     assert api_client.get("/orders/1002").status_code == 200
     assert api_client.get("/orders/1002").json()["status"] == "shipped"

@@ -130,6 +130,21 @@ def test_escalation_unknown_order_does_not_promise_order_details(graph):
     assert "order details" not in state["draft"]
 
 
+def test_escalation_reply_is_in_thread_history(graph):
+    # draft_reply appends its reply to messages; escalate used to
+    # return only state["draft"], so the checkpointed thread showed
+    # the complaint with no answer and the next turn's history never
+    # saw the handoff promise.
+    ticket = "My order #1002 arrived damaged for the third time. I want a manager now."
+    state = run_ticket(graph, ticket, "t-escalate-history")
+    assert state["escalated"] is True
+    history = get_thread_messages(graph, "t-escalate-history")
+    assert history == [
+        {"role": "user", "content": ticket},
+        {"role": "assistant", "content": state["draft"]},
+    ]
+
+
 def test_verify_failure_retries_once_then_passes(tools, shop, retriever):
     llm = FakeLLM(fail_first_draft=True)
     graph = build_graph(llm, tools, shop, retriever, checkpointer=MemorySaver())

@@ -305,10 +305,15 @@ def build_graph(llm: AgentLLM, tools: list, shop: ShopData, retriever: BM25Retri
             "form on cotopaxi.com."
         )
         # Escalation is a handoff, not a refusal: refused stays False.
+        # The reply goes into messages like every draft does —
+        # otherwise the checkpointed thread shows the customer's
+        # complaint with no answer, and the next turn's triage/draft
+        # history never sees that a human handoff was promised.
         return {
             "escalated": True,
             "handoff": handoff,
             "draft": reply,
+            "messages": [AIMessage(content=reply)],
             "refused": False,
             "order_id": order_id,
         }
