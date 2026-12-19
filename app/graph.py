@@ -262,18 +262,45 @@ def build_graph(llm: AgentLLM, tools: list, shop: ShopData, retriever: BM25Retri
         }
 
     def escalate_node(state: AgentState) -> dict[str, Any]:
-        order = state.get("order")
+        # Triage routes here BEFORE lookup_order / retrieve_policy, so
+        # state["order"] and state["policy_snippets"] are still empty:
+        # reading them made every handoff claim "full context" while
+        # carrying order_summary=None and policy_sources=[]. Gather the
+        # context deterministically here instead — same shop/retriever
+        # the other nodes use, no LLM. It goes in the handoff packet
+        # only, NOT back into state order/policy_snippets: citations
+        # mean "sources the reply was built from", and the escalation
+        # reply is a template built from no source (the eval's
+        # complaint case pins citations == []).
+        order_id = state.get("order_id") or extract_order_id(state["ticket"])
+        order = state.get("order") or (
+            shop.get_order(order_id) if order_id else None
+        )
+        snippets = state.get("policy_snippets") or retriever.search(
+            state["ticket"], top_k=3
+        )
+        policy_sources: list[str] = []
+        for snippet in snippets:
+            if snippet["source"] not in policy_sources:
+                policy_sources.append(snippet["source"])
         handoff = {
+            "ticket": state["ticket"],
             "intent": state.get("intent"),
             "urgency": state.get("urgency"),
-            "order_id": state.get("order_id"),
+            "order_id": order_id,
             "order_summary": order_summary_text(order) if order else None,
-            "policy_sources": [s["source"] for s in state.get("policy_snippets", [])],
+            "policy_sources": policy_sources,
             "reason": "High urgency or complaint — needs a human.",
         }
+        # Only promise order details when an order was actually found.
+        context = (
+            "the full context, including your order details"
+            if order
+            else "the full context of your ticket"
+        )
         reply = (
             "Thanks for flagging this — I've passed your case to a human "
-            "agent with the full context, including your order details. "
+            f"agent with {context}. "
             "If this is urgent, contact Cotopaxi through the contact "
             "form on cotopaxi.com."
         )
@@ -283,6 +310,7 @@ def build_graph(llm: AgentLLM, tools: list, shop: ShopData, retriever: BM25Retri
             "handoff": handoff,
             "draft": reply,
             "refused": False,
+            "order_id": order_id,
         }
 
     # -- routers (conditional edges) ------------------------------------

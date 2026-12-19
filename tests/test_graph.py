@@ -89,6 +89,47 @@ def test_complaint_escalates_with_handoff(graph):
     assert "human" in state["draft"].lower()
 
 
+def test_escalation_handoff_carries_order_and_policy_context(graph):
+    # Triage routes complaints to escalate BEFORE lookup_order /
+    # retrieve_policy run, so the handoff used to carry
+    # order_summary=None and policy_sources=[] while the reply
+    # promised "full context, including your order details".
+    ticket = "My order #1002 arrived damaged for the third time. I want a manager now."
+    state = run_ticket(graph, ticket, "t-escalate-context")
+    assert state["escalated"] is True
+    handoff = state["handoff"]
+    assert handoff["ticket"] == ticket
+    assert handoff["order_id"] == "1002"
+    assert handoff["order_summary"] is not None
+    assert "1002" in handoff["order_summary"]
+    assert handoff["policy_sources"]  # non-empty, deduped
+    assert len(handoff["policy_sources"]) == len(set(handoff["policy_sources"]))
+    assert "including your order details" in state["draft"]
+    # The context is for the human, not a citation for the template
+    # reply: state order/snippets stay empty so citations stay [].
+    assert state["order"] is None
+    assert state["policy_snippets"] == []
+
+
+def test_escalation_without_order_does_not_promise_order_details(graph):
+    ticket = "This is the third time my order arrived damaged. I want a manager now."
+    state = run_ticket(graph, ticket, "t-escalate-no-order")
+    assert state["escalated"] is True
+    assert state["handoff"]["ticket"] == ticket
+    assert state["handoff"]["order_id"] is None
+    assert state["handoff"]["order_summary"] is None
+    assert "order details" not in state["draft"]
+
+
+def test_escalation_unknown_order_does_not_promise_order_details(graph):
+    ticket = "Order #9999 arrived damaged again. I want a manager now."
+    state = run_ticket(graph, ticket, "t-escalate-unknown-order")
+    assert state["escalated"] is True
+    assert state["handoff"]["order_id"] == "9999"
+    assert state["handoff"]["order_summary"] is None
+    assert "order details" not in state["draft"]
+
+
 def test_verify_failure_retries_once_then_passes(tools, shop, retriever):
     llm = FakeLLM(fail_first_draft=True)
     graph = build_graph(llm, tools, shop, retriever, checkpointer=MemorySaver())

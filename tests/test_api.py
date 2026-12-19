@@ -80,6 +80,25 @@ def test_escalation_via_api(api_client):
     assert body["handoff"]["urgency"] == "high"
 
 
+def test_escalation_handoff_context_via_api(api_client):
+    resp = api_client.post(
+        "/tickets",
+        json={
+            "ticket": "My order #1002 arrived damaged for the third time. "
+            "I want a manager now."
+        },
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["escalated"] is True
+    assert body["handoff"]["order_id"] == "1002"
+    assert "1002" in body["handoff"]["order_summary"]
+    assert body["handoff"]["policy_sources"]
+    # Handoff context is not a reply citation.
+    assert body["citations"] == []
+    assert body["order"] is None
+
+
 def test_get_order(api_client):
     assert api_client.get("/orders/1002").status_code == 200
     assert api_client.get("/orders/1002").json()["status"] == "shipped"

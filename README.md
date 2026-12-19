@@ -62,7 +62,7 @@ ticket ──► triage ──┬──► lookup_order ──────┐
 | `draft_reply` | LLM reply with 3 tools bound (ReAct loop) | The only node allowed to write prose |
 | `tools` | LangGraph `ToolNode` — executes the LLM's tool calls | Standard ReAct; the LLM re-checks facts it is missing |
 | `verify_reply` | Deterministic checks: order id + status present, no invented tracking number, out-of-scope questions refused, draft non-empty | A second LLM call cannot be trusted to check the first — checks are code |
-| `escalate` | Human handoff with full context (intent, urgency, order summary, policy sources) | Angry customers get a human, with the context attached |
+| `escalate` | Human handoff with full context (ticket, intent, urgency, order summary, policy sources — gathered deterministically in the escalate node, since triage routes there before lookup/retrieval) | Angry customers get a human, with the context attached |
 
 **Conditional edges:** triage → escalate / lookup_order / retrieve_policy /
 draft_reply; draft_reply → tools (tool calls present) / verify_reply;
@@ -153,7 +153,7 @@ model answers the same fact in different words.
 
 | Run | Result |
 | --- | --- |
-| `pytest` (86 tests) | **86 passed** |
+| `pytest` (90 tests) | **90 passed** |
 | Offline latency bench — keyword agent, 5 passes over the 28 eval tickets (150 turns, follow-ups counted separately), 17/12 | **median 6.61 ms, p95 8.67 ms, max 10.06 ms per ticket** (`scripts/bench.py`; deterministic path only — triage/routing/retrieval/verify, no LLM call; machine-dependent, order-of-magnitude) |
 | Offline eval — keyword agent, no key | **28/28 = 100%** (16/12 heading rerank closed the last miss, `del-dia-accent` — see below; was 27/28) |
 | Live eval, in-process — Gemini `gemini-3.5-flash-lite`, 25 tickets | **22/25 = 88%** (3 correct replies, scorer-phrasing misses — see below; fixed after) |
@@ -345,7 +345,7 @@ docs/                   faq.md, products.md, returns.md, shipping.md, warranty.m
 scripts/eval.py         28-ticket eval (offline / --live / --url)
 scripts/bench.py        offline per-ticket latency bench (median/p95/max, nearest-rank)
 scripts/eval_cases.json Eval set (fact + citation + intent + escalation per case)
-tests/                  86 tests: tools, retriever, graph (routing/retry/memory), API, rate limit (sliding window, honest Retry-After, stale-IP pruning), settings (env config actually wired: ticket cap, model, LLM timeout), shopdata (30-product catalog shape, out-of-stock set, find_products exact-first), MCP server (7 tests incl. stdio end-to-end)
+tests/                  90 tests: tools, retriever, graph (routing/retry/memory), API, rate limit (sliding window, honest Retry-After, stale-IP pruning), settings (env config actually wired: ticket cap, model, LLM timeout), shopdata (30-product catalog shape, out-of-stock set, find_products exact-first), MCP server (7 tests incl. stdio end-to-end)
 Dockerfile              python:3.12-slim, $PORT, healthcheck, non-root user
 entrypoint.sh           uvicorn on ${PORT:-8000}
 docker-compose.yml      THREADS_DB volume, docs/data read-only mounts
