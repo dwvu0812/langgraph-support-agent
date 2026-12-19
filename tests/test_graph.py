@@ -175,6 +175,38 @@ def test_draft_tool_call_loop(tools, shop, retriever):
     assert "123.75" in state["draft"] or "Tasra" in state["draft"]
 
 
+def test_thread_history_hides_tool_loop_internals(tools, shop, retriever):
+    # The checkpoint holds the ReAct loop's ToolMessage and the
+    # tool-calling AIMessage. get_thread_messages used to label
+    # everything non-AI as "user", so raw tool output showed up in
+    # GET /threads as a customer message, beside a near-empty
+    # assistant bubble. History is what the customer saw: their
+    # ticket and the final reply.
+    llm = FakeLLM(tool_call_first=True)
+    graph = build_graph(llm, tools, shop, retriever, checkpointer=MemorySaver())
+    ticket = "Tell me about the Tasra 26L Travel Pack."
+    state = run_ticket(graph, ticket, "t-tools-history")
+    history = get_thread_messages(graph, "t-tools-history")
+    assert history == [
+        {"role": "user", "content": ticket},
+        {"role": "assistant", "content": state["draft"]},
+    ]
+
+
+def test_thread_history_filter_is_view_only(tools, shop, retriever):
+    # Filtering the history view must not strip the tool trace from
+    # the checkpointed state the LLM reads on the next turn.
+    llm = FakeLLM(tool_call_first=True)
+    graph = build_graph(llm, tools, shop, retriever, checkpointer=MemorySaver())
+    state = run_ticket(
+        graph, "Tell me about the Tasra 26L Travel Pack.", "t-tools-state"
+    )
+    assert any(m.type == "tool" for m in state["messages"])
+    assert any(
+        m.type == "ai" and m.tool_calls for m in state["messages"]
+    )
+
+
 def test_memory_across_turns_same_thread(graph):
     run_ticket(graph, "Where is my order #1002?", "t-memory")
     # Follow-up with no order number: the agent must resolve it from

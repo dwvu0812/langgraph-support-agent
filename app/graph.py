@@ -418,13 +418,27 @@ def stream_ticket(
 
 
 def get_thread_messages(graph: Any, thread_id: str) -> list[dict[str, str]]:
-    """Conversation history for a thread, as plain dicts."""
+    """Conversation history for a thread, as plain dicts.
+
+    Only what the customer actually saw: their messages and the
+    assistant's replies. The checkpoint also holds the ReAct loop's
+    internals — ToolMessages (raw tool output) and the tool-calling
+    AIMessages that requested them. Labelling everything that is not
+    an AIMessage "user" put tool output in the history as if the
+    customer had typed it, next to a near-empty assistant bubble.
+    Filtering here is view-only: the internal state the LLM reads
+    next turn still carries the full tool trace.
+    """
     config = {"configurable": {"thread_id": thread_id}}
     snapshot = graph.get_state(config)
     if not snapshot.values:
         return []
     out: list[dict[str, str]] = []
     for message in snapshot.values.get("messages", []):
-        role = "assistant" if isinstance(message, AIMessage) else "user"
-        out.append({"role": role, "content": extract_text(message.content)})
+        if isinstance(message, HumanMessage):
+            out.append({"role": "user", "content": extract_text(message.content)})
+        elif isinstance(message, AIMessage) and not message.tool_calls:
+            out.append(
+                {"role": "assistant", "content": extract_text(message.content)}
+            )
     return out
