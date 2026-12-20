@@ -279,3 +279,24 @@ def test_thread_id_is_stripped_consistently(api_client):
     assert resp.status_code == 200
     assert resp.json()["thread_id"] == "my-thread"
     assert api_client.get("/threads/my-thread").status_code == 200
+
+
+def test_thread_history_get_strips_padded_thread_id(api_client):
+    # POST stores the stripped id; a padded GET used to look up the
+    # unstripped checkpoint key and 404 on a thread that exists.
+    resp = api_client.post(
+        "/tickets",
+        json={"ticket": "Where is my order #1002?", "thread_id": "  padded-get  "},
+    )
+    assert resp.status_code == 200
+    got = api_client.get("/threads/%20%20padded-get%20%20")
+    assert got.status_code == 200
+    assert got.json()["thread_id"] == "padded-get"
+    assert got.json()["messages"]
+
+
+def test_thread_history_blank_or_overlong_id_is_422_not_404(api_client):
+    # Blank/overlong ids can never exist (POST rejects them), so they
+    # are a client bug to name, not a missing thread to hunt for.
+    assert api_client.get("/threads/%20%20%20").status_code == 422
+    assert api_client.get(f"/threads/{'x' * 129}").status_code == 422

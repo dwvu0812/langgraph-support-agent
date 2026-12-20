@@ -558,6 +558,14 @@ def chat(payload: ChatRequest):
 @app.get("/threads/{thread_id}")
 def get_thread(thread_id: str):
     """Conversation history for a thread (proves the memory works)."""
+    # Same normalization as the POST bodies: a thread created from
+    # "  my-thread  " is stored as "my-thread", so a padded GET must
+    # find it instead of 404ing on the unstripped checkpoint key.
+    # Blank/overlong ids are a client bug (422), not a missing thread.
+    try:
+        thread_id = _validate_thread_id(thread_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     agent = get_agent()
     messages = get_thread_messages(agent, thread_id)
     if not messages:
