@@ -62,7 +62,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.graph import build_graph, get_thread_messages, run_ticket, stream_ticket
 from app.llm import make_llm
@@ -210,20 +210,54 @@ def _validate_message_text(value: str, field_name: str) -> str:
     return value
 
 
-class TicketRequest(BaseModel):
+# Thread ids are checkpoint keys in SQLite and come back in every
+# response; cap them well above a uuid so a client cannot store or
+# echo unbounded strings through the memory layer.
+_MAX_THREAD_ID_LENGTH = 128
+
+
+def _validate_thread_id(value: str) -> str:
+    value = value.strip()
+    if not value:
+        raise ValueError("thread_id must not be blank")
+    if len(value) > _MAX_THREAD_ID_LENGTH:
+        raise ValueError(
+            f"thread_id exceeds {_MAX_THREAD_ID_LENGTH} characters"
+        )
+    return value
+
+
+class _StrictRequest(BaseModel):
+    # Unknown fields are a client bug, not something to drop quietly:
+    # a misspelled "threadId" used to be ignored, silently starting a
+    # new thread and losing the conversation memory the client meant
+    # to continue. Reject with 422 so the typo surfaces immediately.
+    model_config = ConfigDict(extra="forbid")
+
+
+class TicketRequest(_StrictRequest):
     ticket: str = Field(min_length=1)
     thread_id: str | None = None
-    customer: str | None = None
 
     @field_validator("ticket")
     @classmethod
     def ticket_must_be_valid(cls, value: str) -> str:
         return _validate_message_text(value, "ticket")
 
+    @field_validator("thread_id")
+    @classmethod
+    def thread_id_must_be_valid(cls, value: str | None) -> str | None:
+        return None if value is None else _validate_thread_id(value)
 
-class ChatRequest(BaseModel):
+
+class ChatRequest(_StrictRequest):
     thread_id: str = Field(min_length=1)
     message: str = Field(min_length=1)
+
+    @field_validator("thread_id")
+    @classmethod
+    def thread_id_must_be_valid(cls, value: str) -> str:
+        return _validate_thread_id(value)
 
     @field_validator("message")
     @classmethod

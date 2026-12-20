@@ -231,3 +231,51 @@ def test_ticket_stream_refusal_is_structured_in_done(api_client):
 def test_ticket_stream_blank_is_422(api_client):
     assert api_client.post("/tickets/stream", json={"ticket": "   "}).status_code == 422
     assert api_client.post("/tickets/stream", json={}).status_code == 422
+
+
+def test_unknown_field_is_422_not_silently_dropped(api_client):
+    # A misspelled "threadId" used to be ignored, silently starting a
+    # new thread and losing the memory the client meant to continue.
+    resp = api_client.post(
+        "/tickets",
+        json={"ticket": "Where is my order #1002?", "threadId": "abc"},
+    )
+    assert resp.status_code == 422
+    resp = api_client.post(
+        "/chat",
+        json={"thread_id": "abc", "message": "hi", "mesage": "hi"},
+    )
+    assert resp.status_code == 422
+
+
+def test_customer_field_is_not_silently_dropped(api_client):
+    # "customer" was accepted and discarded — it never reached the
+    # agent or the handoff. Sending it is now a loud 422, not a
+    # false promise that the agent knows who the customer is.
+    resp = api_client.post(
+        "/tickets",
+        json={"ticket": "Where is my order #1002?", "customer": "An"},
+    )
+    assert resp.status_code == 422
+
+
+def test_blank_or_overlong_thread_id_is_422(api_client):
+    assert api_client.post(
+        "/tickets", json={"ticket": "hi", "thread_id": "   "}
+    ).status_code == 422
+    assert api_client.post(
+        "/chat", json={"thread_id": "   ", "message": "hi"}
+    ).status_code == 422
+    assert api_client.post(
+        "/chat", json={"thread_id": "x" * 129, "message": "hi"}
+    ).status_code == 422
+
+
+def test_thread_id_is_stripped_consistently(api_client):
+    resp = api_client.post(
+        "/tickets",
+        json={"ticket": "Where is my order #1002?", "thread_id": "  my-thread  "},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["thread_id"] == "my-thread"
+    assert api_client.get("/threads/my-thread").status_code == 200
