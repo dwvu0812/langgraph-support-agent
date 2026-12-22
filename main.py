@@ -468,6 +468,58 @@ async def rate_limit_middleware(request: Request, call_next):
     return await call_next(request)
 
 
+
+class SecurityHeadersMiddleware:
+    """Stamp no-store / nosniff / no-referrer on every response.
+
+    Ticket answers and thread history carry customer order data
+    (status, tracking numbers, totals) and the conversation itself,
+    so no browser or intermediary cache may store them:
+    Cache-Control: no-store. X-Content-Type-Options: nosniff keeps a
+    JSON body from being sniffed as HTML if a client renders it in a
+    page, and Referrer-Policy: no-referrer keeps thread/order ids in
+    URLs out of outbound referrers. Pure ASGI and added last
+    (outermost) so error responses raised by inner middleware -- the
+    413 body cap, the 429 rate limit -- carry the headers too, not
+    just successful route responses. A header the downstream app set
+    deliberately is never overwritten: the SSE stream's own
+    Cache-Control: no-cache stays as sent.
+    """
+
+    _HEADERS = (
+        (b"cache-control", b"no-store"),
+        (b"x-content-type-options", b"nosniff"),
+        (b"referrer-policy", b"no-referrer"),
+    )
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                present = {name.lower() for name, _ in headers}
+                headers.extend(
+                    (name, value)
+                    for name, value in self._HEADERS
+                    if name not in present
+                )
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
+# Added last so it wraps every other middleware: 413/429 error
+# responses carry the security headers too.
+app.add_middleware(SecurityHeadersMiddleware)
+
+
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
     logger.exception("unhandled error path=%s", request.url.path)

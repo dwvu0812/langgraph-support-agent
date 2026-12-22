@@ -412,3 +412,47 @@ def test_worst_case_legitimate_body_stays_under_cap(monkeypatch):
         {"ticket": "\u00e9" * 100000, "thread_id": "a" * 128}
     ).encode()
     assert len(worst_big) < main._max_body_bytes()
+
+
+def test_security_headers_on_health(api_client):
+    resp = api_client.get("/health")
+    assert resp.headers["Cache-Control"] == "no-store"
+    assert resp.headers["X-Content-Type-Options"] == "nosniff"
+    assert resp.headers["Referrer-Policy"] == "no-referrer"
+
+
+def test_security_headers_on_ticket_answer(api_client):
+    """Ticket answers carry tracking numbers and totals; they must
+    never be stored by a browser or intermediary cache."""
+    resp = api_client.post("/tickets", json={"ticket": "Where is my order #1002?"})
+    assert resp.status_code == 200
+    assert resp.headers["Cache-Control"] == "no-store"
+    assert resp.headers["X-Content-Type-Options"] == "nosniff"
+
+
+def test_security_headers_on_413(api_client):
+    """The body-cap 413 is raised by inner middleware; the security
+    headers wrap it because that middleware is outermost."""
+    import main
+
+    cap = main._max_body_bytes()
+    huge = b'{"ticket": "' + b"x" * (cap + 1) + b'"}'
+    resp = api_client.post(
+        "/tickets", content=huge, headers={"Content-Type": "application/json"}
+    )
+    assert resp.status_code == 413
+    assert resp.headers["Cache-Control"] == "no-store"
+    assert resp.headers["X-Content-Type-Options"] == "nosniff"
+
+
+def test_security_headers_keep_stream_cache_control(api_client):
+    """The SSE stream sets its own Cache-Control: no-cache; a header
+    the downstream app set deliberately is never overwritten, while
+    the missing security headers are still stamped."""
+    resp = api_client.post(
+        "/tickets/stream", json={"ticket": "Where is my order #1002?"}
+    )
+    assert resp.status_code == 200
+    assert resp.headers["Cache-Control"] == "no-cache"
+    assert resp.headers["X-Content-Type-Options"] == "nosniff"
+    assert resp.headers["Referrer-Policy"] == "no-referrer"
