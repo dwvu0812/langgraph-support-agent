@@ -337,3 +337,78 @@ def test_request_id_unsafe_client_id_is_replaced(api_client):
         echoed = resp.headers["X-Request-ID"]
         assert echoed != raw
         assert len(echoed) == 36  # generated UUID
+
+
+def test_oversized_body_is_413_before_parsing(api_client):
+    """A body far past the byte cap is rejected on every ticket path,
+    with the limit named and X-Request-ID still set — the character
+    caps only run after parsing, so this is the bound that stops a
+    huge POST from being buffered whole."""
+    import main
+
+    cap = main._max_body_bytes()
+    huge = b'{"ticket": "' + b"x" * (cap + 1) + b'"}'
+    for path in ("/tickets", "/tickets/stream", "/chat"):
+        resp = api_client.post(
+            path, content=huge, headers={"Content-Type": "application/json"}
+        )
+        assert resp.status_code == 413
+        assert str(cap) in resp.json()["detail"]
+        assert resp.headers["X-Request-ID"]
+
+
+def test_oversized_chunked_body_is_counted_as_it_streams(api_client):
+    """No Content-Length to trust on a chunked body: bytes are
+    counted on the way in, so splitting the payload changes nothing."""
+    import main
+
+    cap = main._max_body_bytes()
+    chunk = b"x" * 4096
+
+    def gen():
+        yield b'{"ticket": "'
+        sent = 0
+        while sent <= cap:
+            yield chunk
+            sent += len(chunk)
+        yield b'"}'
+
+    resp = api_client.post(
+        "/tickets", content=gen(),
+        headers={"Content-Type": "application/json"},
+    )
+    assert resp.status_code == 413
+
+
+def test_under_cap_body_is_replayed_intact(api_client):
+    """Whitespace-padded, unicode-escaped JSON under the cap reaches
+    the handler byte-for-byte and answers normally."""
+    raw = '{  "ticket" : "Where is my order #1002? caf\\u00e9"  }'
+    resp = api_client.post(
+        "/tickets", content=raw.encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["order"]["id"] == "1002"
+
+
+def test_worst_case_legitimate_body_stays_under_cap(monkeypatch):
+    """A ticket at MAX_TICKET_LENGTH plus a 128-char thread_id, every
+    character \\uXXXX-escaped, must fit — and raising the operator
+    cap raises the byte cap with it."""
+    import json
+
+    import main
+
+    worst = json.dumps(
+        {"ticket": "\u00e9" * main.settings.max_ticket_length,
+         "thread_id": "a" * 128}
+    ).encode()
+    assert len(worst) < main._max_body_bytes()
+    before = main._max_body_bytes()
+    monkeypatch.setattr(main.settings, "max_ticket_length", 100000)
+    assert main._max_body_bytes() > before
+    worst_big = json.dumps(
+        {"ticket": "\u00e9" * 100000, "thread_id": "a" * 128}
+    ).encode()
+    assert len(worst_big) < main._max_body_bytes()

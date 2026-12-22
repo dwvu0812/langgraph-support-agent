@@ -334,6 +334,86 @@ app.add_middleware(
 )
 
 
+# The ticket/message length caps run on parsed JSON, so without a byte
+# cap a client could make the server buffer and parse a body of any
+# size before those caps ever ran — the rate limit counts requests,
+# not bytes, and one huge body is enough. Cap the raw body first, on
+# the three POST paths that carry ticket text.
+_BODY_LIMIT_PATHS = ("/tickets", "/tickets/stream", "/chat")
+
+
+def _max_body_bytes() -> int:
+    """Byte cap derived from the operator's character cap.
+
+    Worst legitimate body: a ticket/message at ``MAX_TICKET_LENGTH``
+    plus a 128-char thread_id, every character JSON-escaped as
+    ``\\uXXXX`` (6 bytes), plus keys/punctuation overhead. Deriving
+    the cap keeps the two in step: raising ``MAX_TICKET_LENGTH``
+    raises the byte cap instead of silently 413-ing long tickets.
+    """
+    return (settings.max_ticket_length + _MAX_THREAD_ID_LENGTH) * 6 + 1024
+
+
+class BodySizeLimitMiddleware:
+    """Pure-ASGI body cap: counts bytes as they stream.
+
+    Chunked bodies carry no Content-Length to trust, so the count
+    happens on the receive channel; an over-cap body is rejected
+    with 413 before JSON parsing, an under-cap body is replayed
+    byte-for-byte to the app. Registered before the request-id
+    middleware so a 413 still carries ``X-Request-ID``.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if (
+            scope["type"] != "http"
+            or scope.get("method") != "POST"
+            or scope.get("path") not in _BODY_LIMIT_PATHS
+        ):
+            await self.app(scope, receive, send)
+            return
+        cap = _max_body_bytes()
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            if message["type"] != "http.request":
+                continue
+            chunk = message.get("body", b"")
+            total += len(chunk)
+            if total > cap:
+                response = JSONResponse(
+                    status_code=413,
+                    content={
+                        "detail": f"Request body exceeds {cap} bytes"
+                    },
+                )
+                await response(scope, receive, send)
+                return
+            chunks.append(chunk)
+            if not message.get("more_body"):
+                break
+        body = b"".join(chunks)
+        replayed = False
+
+        async def replay():
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": body}
+            return await receive()
+
+        await self.app(scope, replay, send)
+
+
+app.add_middleware(BodySizeLimitMiddleware)
+
+
 @app.middleware("http")
 async def request_id_middleware(request: Request, call_next):
     request_id = _safe_request_id(request.headers.get("X-Request-ID"))
