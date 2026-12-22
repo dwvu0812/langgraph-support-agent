@@ -251,6 +251,107 @@ def score(results):
     return rows, correct
 
 
+_CASE_KEYS = {
+    "id",
+    "ticket",
+    "expected",
+    "citation",
+    "intent",
+    "escalated",
+    "follow_up",
+    "follow_up_expected",
+}
+_INTENTS = {"order_status", "product_question", "return_refund", "complaint", "out_of_scope"}
+
+
+def _is_nonempty_str(value) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _is_str_or_str_list(value) -> bool:
+    if _is_nonempty_str(value):
+        return True
+    return (
+        isinstance(value, list)
+        and bool(value)
+        and all(_is_nonempty_str(item) for item in value)
+    )
+
+
+def load_cases(path) -> list:
+    """Load and validate an eval cases file, failing fast with the
+    offending case named.
+
+    Without this, a malformed case surfaced as a KeyError partway
+    through a live run (or a ZeroDivisionError on the accuracy line
+    for an empty file), a typo'd key (``followup``) silently dropped
+    the multi-turn memory check, and a case the scorer can never pass
+    — an out-of-scope ticket carrying a citation, when refusals cite
+    nothing — read as an agent regression instead of a broken case.
+    Duplicate ids make two rows indistinguishable in the report.
+    Duplicate tickets are fine: the multi-turn case deliberately
+    reuses the single-turn order ticket.
+    """
+    raw = Path(path).read_text(encoding="utf-8")
+    try:
+        cases = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path}: invalid JSON: {exc}") from exc
+    if not isinstance(cases, list) or not cases:
+        raise ValueError(f"{path}: expected a non-empty JSON list of cases")
+    seen_ids = set()
+    for i, case in enumerate(cases, 1):
+        where = f"{path} case {i}"
+        if not isinstance(case, dict):
+            raise ValueError(f"{where}: expected an object, got {type(case).__name__}")
+        unknown = sorted(set(case) - _CASE_KEYS)
+        if unknown:
+            raise ValueError(f"{where}: unknown key(s) {unknown} (typo?)")
+        if not _is_nonempty_str(case.get("id")):
+            raise ValueError(f"{where}: 'id' must be a non-empty string")
+        where = f"{path} case {i} ({case['id']})"
+        if case["id"] in seen_ids:
+            raise ValueError(f"{where}: duplicate id {case['id']!r}")
+        seen_ids.add(case["id"])
+        if not _is_nonempty_str(case.get("ticket")):
+            raise ValueError(f"{where}: 'ticket' must be a non-empty string")
+        if not _is_str_or_str_list(case.get("expected")):
+            raise ValueError(
+                f"{where}: 'expected' must be a non-empty string or list of them"
+            )
+        if "citation" not in case:
+            raise ValueError(f"{where}: missing 'citation' (use null for none)")
+        citation = case["citation"]
+        if citation is not None and not _is_nonempty_str(citation):
+            raise ValueError(f"{where}: 'citation' must be null or a source string")
+        if case.get("intent") not in _INTENTS:
+            raise ValueError(
+                f"{where}: 'intent' must be one of {sorted(_INTENTS)}, "
+                f"got {case.get('intent')!r}"
+            )
+        if not isinstance(case.get("escalated"), bool):
+            raise ValueError(f"{where}: 'escalated' must be true or false")
+        if case["intent"] == "out_of_scope" and citation is not None:
+            raise ValueError(
+                f"{where}: out_of_scope cases must have citation null — "
+                "the scorer requires refusals to cite nothing"
+            )
+        has_follow_up = "follow_up" in case
+        has_follow_expected = "follow_up_expected" in case
+        if has_follow_up != has_follow_expected:
+            raise ValueError(
+                f"{where}: 'follow_up' and 'follow_up_expected' must come as a pair"
+            )
+        if has_follow_up and not (
+            _is_nonempty_str(case["follow_up"])
+            and _is_nonempty_str(case["follow_up_expected"])
+        ):
+            raise ValueError(
+                f"{where}: 'follow_up' and 'follow_up_expected' must be non-empty strings"
+            )
+    return cases
+
+
 def exit_code(correct: int, total: int, min_pass: int | None) -> int:
     """0 when the score meets the gate. Default gate is every case;
     ``--min-pass`` lowers it to a measured regression floor."""
@@ -280,7 +381,16 @@ def parse_args(argv=None):
 def main() -> int:
     args = parse_args()
 
-    cases = json.loads(Path(args.cases).read_text(encoding="utf-8"))
+    try:
+        cases = load_cases(args.cases)
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    if args.min_pass is not None and args.min_pass > len(cases):
+        # Checked before the run, not after: a gate that can never
+        # pass should not cost a full live eval to discover.
+        print(f"ERROR: --min-pass {args.min_pass} exceeds {len(cases)} cases", file=sys.stderr)
+        return 2
     if args.url:
         mode, results = "url", run_url(cases, args.url)
     elif args.live:
@@ -304,9 +414,6 @@ def main() -> int:
             print(f"      got intent={row['got_intent']!r} citations={row['got_citations']}")
     print(f"\nAccuracy: {correct}/{len(cases)} = {100 * correct / len(cases):.0f}%")
     if args.min_pass is not None:
-        if args.min_pass > len(cases):
-            print(f"ERROR: --min-pass {args.min_pass} exceeds {len(cases)} cases", file=sys.stderr)
-            return 2
         print(f"Gate: --min-pass {args.min_pass} -> {'PASS' if correct >= args.min_pass else 'FAIL'}")
     return exit_code(correct, len(cases), args.min_pass)
 
