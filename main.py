@@ -116,6 +116,21 @@ logger.handlers = [handler]
 logger.propagate = False
 
 
+def _env_int(name: str, default: str) -> int:
+    """Parse an integer env knob, naming the variable on failure.
+
+    Bare ``int(os.getenv(...))`` raises ``invalid literal for int()``
+    without saying WHICH knob is wrong, so an operator who typo'd one
+    of several integer settings gets a startup crash they cannot
+    locate. ``nan``/``inf``/``1.5``/empty all land here too.
+    """
+    raw = os.getenv(name, default)
+    try:
+        return int(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be an integer, got {raw!r}") from None
+
+
 @dataclass
 class Settings:
     gemini_api_key: str | None = field(
@@ -130,13 +145,13 @@ class Settings:
         default_factory=lambda: os.getenv("THREADS_DB", "./threads.db")
     )
     max_ticket_length: int = field(
-        default_factory=lambda: int(os.getenv("MAX_TICKET_LENGTH", "2000"))
+        default_factory=lambda: _env_int("MAX_TICKET_LENGTH", "2000")
     )
     rate_limit_per_minute: int = field(
-        default_factory=lambda: int(os.getenv("RATE_LIMIT_PER_MINUTE", "60"))
+        default_factory=lambda: _env_int("RATE_LIMIT_PER_MINUTE", "60")
     )
     llm_timeout_seconds: int = field(
-        default_factory=lambda: int(os.getenv("LLM_TIMEOUT_SECONDS", "60"))
+        default_factory=lambda: _env_int("LLM_TIMEOUT_SECONDS", "60")
     )
     cors_origins: list[str] = field(
         default_factory=lambda: [
@@ -155,8 +170,14 @@ class Settings:
         # every LLM call) at request time.
         names = ("max_ticket_length", "rate_limit_per_minute", "llm_timeout_seconds")
         for name in names:
-            if getattr(self, name) < 1:
-                raise ValueError(f"{name} must be >= 1, got {getattr(self, name)}")
+            value = getattr(self, name)
+            # bool is an int subclass (True >= 1) and a float cap
+            # compares fine, so direct construction could smuggle
+            # either past the ordering check below.
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"{name} must be an integer, got {value!r}")
+            if value < 1:
+                raise ValueError(f"{name} must be >= 1, got {value}")
 
 
 settings = Settings()

@@ -62,6 +62,34 @@ def test_non_positive_settings_fail_at_startup(monkeypatch, env: str) -> None:
         Settings()
 
 
+@pytest.mark.parametrize(
+    "env", ["MAX_TICKET_LENGTH", "LLM_TIMEOUT_SECONDS", "RATE_LIMIT_PER_MINUTE"]
+)
+def test_non_integer_env_names_the_variable(monkeypatch, env: str) -> None:
+    # Bare int() raised "invalid literal for int()" naming no knob,
+    # so the operator could not tell which setting was typo'd.
+    monkeypatch.setenv(env, "abc")
+    with pytest.raises(ValueError, match=f"{env} must be an integer"):
+        Settings()
+
+
+@pytest.mark.parametrize("raw", ["1.5", "nan", "inf", ""])
+def test_float_like_timeout_env_rejected(monkeypatch, raw: str) -> None:
+    monkeypatch.setenv("LLM_TIMEOUT_SECONDS", raw)
+    with pytest.raises(ValueError, match="LLM_TIMEOUT_SECONDS must be an integer"):
+        Settings()
+
+
+@pytest.mark.parametrize(
+    "kwargs", [{"max_ticket_length": True}, {"llm_timeout_seconds": 1.5}]
+)
+def test_bool_and_float_settings_rejected(kwargs: dict) -> None:
+    # bool is an int subclass and float caps compare fine, so both
+    # used to slip past the >= 1 ordering check.
+    with pytest.raises(ValueError, match="must be an integer"):
+        Settings(**kwargs)
+
+
 def test_make_llm_passes_model_and_timeout(monkeypatch) -> None:
     captured: dict = {}
 
