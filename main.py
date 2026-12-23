@@ -590,11 +590,40 @@ def ready():
     )
 
 
+def _normalize_order_id(order_id: str) -> str:
+    """Canonical display id, or 422 naming the problem.
+
+    Customers copy the id as shown on their confirmation — "#1002",
+    sometimes padded — and the ticket path already accepts that form
+    (the triage extracts the digits out of "#1002"). This endpoint
+    used the raw path segment as the lookup key, so
+    ``GET /orders/%231002`` 404ed on an order that exists, while a
+    non-numeric or overlong id — which can never exist, display ids
+    are numeric — got a misleading 404 (with the raw input echoed
+    back) instead of a 422 naming the client's bug. Same fix
+    shopify-support-agent and agent-observability already carry;
+    this repo was the last of the three order endpoints without it.
+    ASCII digits only: ``str.isdigit`` also accepts e.g. Arabic-Indic
+    digits, which would normalize to a key that can never match.
+    """
+    cleaned = order_id.strip().removeprefix("#").strip()
+    if not (cleaned.isascii() and cleaned.isdigit()) or len(cleaned) > 20:
+        raise HTTPException(
+            status_code=422,
+            detail="order_id must be the numeric order id, e.g. 1002 or #1002",
+        )
+    return cleaned.lstrip("0") or "0"
+
+
 @app.get("/orders/{order_id}")
 def get_order_endpoint(order_id: str):
-    order = get_shop().get_order(order_id)
+    """Look up one order by id. 404 when the order does not exist."""
+    normalized = _normalize_order_id(order_id)
+    order = get_shop().get_order(normalized)
     if order is None:
-        raise HTTPException(status_code=404, detail=f"Order #{order_id} not found")
+        raise HTTPException(
+            status_code=404, detail=f"Order #{normalized} not found"
+        )
     return order
 
 

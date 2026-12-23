@@ -138,6 +138,30 @@ def test_get_order(api_client):
     assert api_client.get("/orders/9999").status_code == 404
 
 
+def test_get_order_accepts_display_form(api_client):
+    # Customers copy "#1002" from their confirmation; the ticket path
+    # already accepts it, so the lookup endpoint must too.
+    for path in ("/orders/%231002", "/orders/%20%231002%20", "/orders/01002"):
+        resp = api_client.get(path)
+        assert resp.status_code == 200, path
+        assert resp.json()["status"] == "shipped"
+
+
+def test_get_order_rejects_non_numeric_id(api_client):
+    # A non-numeric id can never exist: 422 naming the client's bug,
+    # not a 404 that sends it hunting for a missing order.
+    resp = api_client.get("/orders/abc")
+    assert resp.status_code == 422
+    assert "numeric order id" in resp.json()["detail"]
+
+
+def test_get_order_rejects_overlong_and_unicode_digit_ids(api_client):
+    assert api_client.get("/orders/" + "1" * 21).status_code == 422
+    # Arabic-Indic digits pass str.isdigit() but can never match a
+    # stored display id.
+    assert api_client.get("/orders/%D9%A1%D9%A0%D9%A0%D9%A2").status_code == 422
+
+
 def test_list_products(api_client):
     resp = api_client.get("/products")
     assert resp.status_code == 200
