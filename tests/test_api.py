@@ -221,11 +221,14 @@ def test_ticket_stream_emits_node_progress_then_done(api_client):
     events = _parse_sse(resp.text)
     node_events = [data for event, data in events if event == "node"]
     nodes = [data["node"] for data in node_events]
-    # Real graph progress, in run order — triage first, verify last.
-    assert nodes[0] == "triage"
+    # Real graph progress, in run order — guardrail screen first,
+    # then triage, verify last.
+    assert nodes[0] == "guardrail"
+    assert nodes[1] == "triage"
     assert "lookup_order" in nodes
     assert nodes[-1] == "verify_reply"
-    assert node_events[0]["intent"] == "order_status"
+    assert node_events[0]["guardrail_blocked"] is False
+    assert node_events[1]["intent"] == "order_status"
     # Progress events carry no draft text; the reply arrives verified,
     # once, in "done" — same shape POST /tickets returns.
     assert all("draft" not in data and "reply" not in data for data in node_events)
