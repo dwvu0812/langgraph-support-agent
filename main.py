@@ -679,7 +679,7 @@ def _sse(event: str, payload: dict[str, Any]) -> str:
 # State keys safe and useful as live progress. The draft text, the full
 # order record and the message history stay out of progress events —
 # they arrive once, verified, in the final "done" payload.
-_PROGRESS_KEYS = ("intent", "urgency", "route", "order_id", "escalated", "refused", "retries")
+_PROGRESS_KEYS = ("intent", "urgency", "route", "order_id", "escalated", "refused", "retries", "guardrail_blocked", "guardrail_rule")
 
 
 def _progress_payload(node: str, update: dict[str, Any]) -> dict[str, Any]:

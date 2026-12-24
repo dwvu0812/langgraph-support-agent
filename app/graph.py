@@ -1,6 +1,8 @@
-"""The LangGraph agent: triage -> tools -> draft -> verify -> (retry).
+"""The LangGraph agent: guardrail -> triage -> tools -> draft -> verify.
 
-Nodes (7):
+Nodes (8):
+    guardrail       deterministic prompt-injection screen (no LLM);
+                    blocked tickets end here with a plain refusal.
     triage          LLM structured output: intent + urgency + order id.
     lookup_order    deterministic order lookup (tool, no LLM).
     retrieve_policy deterministic BM25 retrieval over docs/ (tool, no LLM).
@@ -10,6 +12,7 @@ Nodes (7):
     escalate        human handoff for angry / high-urgency tickets.
 
 Conditional edges:
+    guardrail     -> END (blocked) | triage
     triage        -> escalate | lookup_order | retrieve_policy | draft_reply
     draft_reply   -> tools (when the LLM called a tool) | verify_reply
     verify_reply  -> draft_reply (retry, max 2) | END
@@ -31,6 +34,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 
+from .guardrail import check_ticket
 from .llm import AgentLLM, extract_text
 from .retriever import BM25Retriever
 from .shopdata import ShopData, extract_order_id, order_summary_text
@@ -92,6 +96,40 @@ def build_graph(llm: AgentLLM, tools: list, shop: ShopData, retriever: BM25Retri
     protocol, so tests can pass a stub and production passes Gemini."""
 
     # -- nodes ---------------------------------------------------------
+
+    # -- nodes --------------------------------------------------------
+
+    def guardrail_node(state: AgentState) -> dict[str, Any]:
+        # Screen before triage so an injection attempt costs zero
+        # LLM calls and never enters retrieval or the draft prompt.
+        # The refusal is a template built from no source, so it
+        # carries no citations -- same contract as out-of-scope
+        # refusals. It still goes into messages: the thread must
+        # show the customer was answered, not silently dropped.
+        result = check_ticket(state["ticket"])
+        if not result.blocked:
+            return {
+                "guardrail_blocked": False,
+                "guardrail_rule": None,
+                "route": "guardrail:pass",
+            }
+        reply = (
+            "Sorry, I can't help with that. I can help with Cotopaxi "
+            "orders, returns, shipping, warranty and product questions."
+        )
+        return {
+            "guardrail_blocked": True,
+            "guardrail_rule": result.rule,
+            "intent": "out_of_scope",
+            "urgency": "normal",
+            "order": None,
+            "policy_snippets": [],
+            "draft": reply,
+            "messages": [AIMessage(content=reply)],
+            "verification": {"passed": True, "issues": []},
+            "refused": True,
+            "route": f"guardrail:block:{result.rule}",
+        }
 
     def triage_node(state: AgentState) -> dict[str, Any]:
         history = state.get("messages", [])[:-1]  # everything before this ticket
@@ -320,6 +358,11 @@ def build_graph(llm: AgentLLM, tools: list, shop: ShopData, retriever: BM25Retri
 
     # -- routers (conditional edges) ------------------------------------
 
+    # -- routers (conditional edges) ------------------------------------
+
+    def route_after_guardrail(state: AgentState) -> str:
+        return END if state.get("guardrail_blocked") else "triage"
+
     def route_after_triage(state: AgentState) -> str:
         if state.get("urgency") == "high" or state.get("intent") == "complaint":
             return "escalate"
@@ -347,6 +390,7 @@ def build_graph(llm: AgentLLM, tools: list, shop: ShopData, retriever: BM25Retri
     # -- assembly -------------------------------------------------------
 
     builder = StateGraph(AgentState)
+    builder.add_node("guardrail", guardrail_node)
     builder.add_node("triage", triage_node)
     builder.add_node("lookup_order", lookup_order_node)
     builder.add_node("retrieve_policy", retrieve_policy_node)
@@ -355,7 +399,8 @@ def build_graph(llm: AgentLLM, tools: list, shop: ShopData, retriever: BM25Retri
     builder.add_node("verify_reply", verify_node)
     builder.add_node("escalate", escalate_node)
 
-    builder.add_edge(START, "triage")
+    builder.add_edge(START, "guardrail")
+    builder.add_conditional_edges("guardrail", route_after_guardrail)
     builder.add_conditional_edges("triage", route_after_triage)
     builder.add_edge("lookup_order", "draft_reply")
     builder.add_edge("retrieve_policy", "draft_reply")
@@ -382,6 +427,8 @@ def initial_state(ticket: str) -> dict[str, Any]:
         "verification": {},
         "retries": 0,
         "escalated": False,
+        "guardrail_blocked": False,
+        "guardrail_rule": None,
         "refused": False,
         "handoff": None,
         "route": "",

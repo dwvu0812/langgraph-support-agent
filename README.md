@@ -43,19 +43,20 @@ project notes):
 ## How it works
 
 ```
-ticket ──► triage ──┬──► lookup_order ──────┐
-                    ├──► retrieve_policy ───┤
-                    ├──► escalate (high urgency / complaint)
-                    └──► draft_reply ──► tools (if the LLM called one)
-                              │                  │
-                              └────► verify_reply ──► draft_reply (retry, max 2)
-                                                     └──► END (reply or handoff)
+ticket ──► guardrail ──► triage ──┬──► lookup_order ──────┐
+              │                   ├──► retrieve_policy ───┤
+              │ (blocked:         ├──► escalate (high urgency / complaint)
+              │  refusal, END)    └──► draft_reply ──► tools (if the LLM called one)
+              │                             │                  │
+              └─────────────────────────────┴──► verify_reply ──► draft_reply (retry, max 2)
+                                                                └──► END (reply or handoff)
 ```
 
-**7 nodes, each with a reason to exist:**
+**8 nodes, each with a reason to exist:**
 
 | Node | What it does | Why it is a node (not a function call) |
 | --- | --- | --- |
+| `guardrail` | Deterministic prompt-injection screen (`app/guardrail.py`): 5 rules over a normalized copy of the ticket (NFKC, zero-width dropped, leetspeak/separator obfuscation folded) | An injection attempt should cost zero LLM calls and never enter retrieval or the draft prompt; the rule name lands in state/route so blocks are observable without logging ticket text. Small rule set, not a measured detector — the measured precision/recall lives in prompt-guardrail-eval |
 | `triage` | LLM structured output → intent / urgency / order id (`TriageResult` Pydantic schema, never free text) | Routing decisions must be typed and testable |
 | `lookup_order` | Deterministic order lookup from `data/orders.json` | Facts come from data, never from the model — the model cannot invent a tracking number |
 | `retrieve_policy` | Deterministic BM25 + heading rerank over `docs/` + intent-aware query expansion (see below) | Same reason: retrieval is owned by the system, not the LLM |
@@ -64,7 +65,7 @@ ticket ──► triage ──┬──► lookup_order ──────┐
 | `verify_reply` | Deterministic checks: order id + status present, no invented tracking number, out-of-scope questions refused, draft non-empty | A second LLM call cannot be trusted to check the first — checks are code |
 | `escalate` | Human handoff with full context (ticket, intent, urgency, order summary, policy sources — gathered deterministically in the escalate node, since triage routes there before lookup/retrieval) | Angry customers get a human, with the context attached |
 
-**Conditional edges:** triage → escalate / lookup_order / retrieve_policy /
+**Conditional edges:** guardrail → END (blocked) / triage; triage → escalate / lookup_order / retrieve_policy /
 draft_reply; draft_reply → tools (tool calls present) / verify_reply;
 verify_reply → draft_reply (retry) / END.
 
@@ -153,7 +154,7 @@ model answers the same fact in different words.
 
 | Run | Result |
 | --- | --- |
-| `pytest` (127 tests) | **127 passed** |
+| `pytest` (143 tests) | **143 passed** |
 | Offline latency bench — keyword agent, 5 passes over the 28 eval tickets (150 turns, follow-ups counted separately), 17/12 | **median 6.61 ms, p95 8.67 ms, max 10.06 ms per ticket** (`scripts/bench.py`; deterministic path only — triage/routing/retrieval/verify, no LLM call; machine-dependent, order-of-magnitude) |
 | Offline eval — keyword agent, no key | **28/28 = 100%** (16/12 heading rerank closed the last miss, `del-dia-accent` — see below; was 27/28) |
 | Live eval, in-process — Gemini `gemini-3.5-flash-lite`, 25 tickets | **22/25 = 88%** (3 correct replies, scorer-phrasing misses — see below; fixed after) |
@@ -357,7 +358,8 @@ contains bracketed IPv6 entries that httpx cannot parse.
 main.py                 FastAPI: /tickets, /tickets/stream (SSE), /chat, /threads/{id}, /orders/{id}, /products
 cli.py                  CLI entrypoint
 app/
-  graph.py              StateGraph: 7 nodes, 3 routers, run_ticket, stream_ticket, thread history
+  graph.py              StateGraph: 8 nodes, 4 routers, run_ticket, stream_ticket, thread history
+  guardrail.py          prompt-injection screen: 5 rules over normalized ticket text, runs before triage
   state.py              AgentState (TypedDict, add_messages reducer), TriageResult
   llm.py                AgentLLM protocol; GeminiAgentLLM + KeywordAgentLLM; extract_text
   tools.py              lookup_order, search_policy, get_product_info
@@ -369,7 +371,7 @@ docs/                   faq.md, products.md, returns.md, shipping.md, warranty.m
 scripts/eval.py         28-ticket eval (offline / --live / --url)
 scripts/bench.py        offline per-ticket latency bench (median/p95/max, nearest-rank)
 scripts/eval_cases.json Eval set (fact + citation + intent + escalation per case)
-tests/                  127 tests: tools, retriever, graph (routing/retry/memory), API, rate limit (sliding window, honest Retry-After, stale-IP pruning), settings (env config actually wired: ticket cap, model, LLM timeout; non-integer env knobs fail at startup naming the variable), shopdata (30-product catalog shape, out-of-stock set, find_products exact-first), MCP server (7 tests incl. stdio end-to-end)
+tests/                  143 tests: guardrail (8 synthetic attacks blocked with named rule, 6 benign neighbours pass, blocked ticket spends zero LLM calls), tools, retriever, graph (routing/retry/memory), API, rate limit (sliding window, honest Retry-After, stale-IP pruning), settings (env config actually wired: ticket cap, model, LLM timeout; non-integer env knobs fail at startup naming the variable), shopdata (30-product catalog shape, out-of-stock set, find_products exact-first), MCP server (7 tests incl. stdio end-to-end)
 Dockerfile              python:3.12-slim, $PORT, healthcheck, non-root user
 entrypoint.sh           uvicorn on ${PORT:-8000}
 docker-compose.yml      THREADS_DB volume, docs/data read-only mounts

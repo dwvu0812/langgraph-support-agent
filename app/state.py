@@ -81,6 +81,11 @@ class AgentState(TypedDict, total=False):
     retries: int
     # True when the ticket was handed to a human.
     escalated: bool
+    # Prompt-injection screen verdict (app/guardrail.py), set before
+    # triage: blocked tickets never reach an LLM call, and the rule
+    # name makes the block observable without logging ticket text.
+    guardrail_blocked: bool
+    guardrail_rule: str | None
     # True when the reply is a refusal of an out-of-scope ticket.
     # Structured, so clients/eval never parse the reply text to tell
     # a refusal from an answer (same contract as the sibling repos).
