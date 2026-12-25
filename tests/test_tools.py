@@ -9,7 +9,9 @@ def test_lookup_order_found(tools):
     assert "1002" in result
     assert "shipped" in result
     assert "784512369014" in result  # tracking number from the test order
-    assert "161.25" in result  # Tasra 26L ($123.75) + Camera Bag ($37.50)
+    # No order total: ids are sequential and the caller is not
+    # verified as the owner (see public_order_view).
+    assert "161.25" not in result
 
 
 def test_lookup_order_not_found(tools):

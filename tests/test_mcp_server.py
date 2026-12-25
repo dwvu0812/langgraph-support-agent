@@ -33,7 +33,7 @@ def test_server_exposes_exactly_three_tools():
 def test_lookup_order_returns_real_order():
     result = lookup_order("1002")
     assert "Tasra 26L" in result
-    assert "161.25" in result
+    assert "161.25" not in result  # total stays private, see public_order_view
     assert "784512369014" in result  # FedEx tracking
 
 
@@ -86,4 +86,4 @@ def test_stdio_end_to_end():
 
     text = asyncio.run(_run())
     assert "Tasra 26L" in text
-    assert "161.25" in text
+    assert "161.25" not in text
