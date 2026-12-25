@@ -119,8 +119,29 @@ def order_summary_text(order: dict[str, Any]) -> str:
             "contact form on cotopaxi.com and we will help you place "
             "the order again."
         )
-    parts.append(f"Order total: ${order.get('total', '?')}.")
+    # No total (and no customer name): order ids are sequential and
+    # nothing here verifies the caller owns the order, so the summary
+    # carries only what "where is my order?" needs. Same rule the
+    # sibling shopify-support-agent public order view follows.
     return " ".join(parts)
+
+
+_PRIVATE_ORDER_FIELDS = ("customer", "total", "test_order")
+
+
+def public_order_view(order: dict[str, Any]) -> dict[str, Any]:
+    """The unauthenticated view of an order record.
+
+    ``GET /orders/{id}`` and ``TicketResponse.order`` used to return
+    the raw record — customer name and order total included. Order
+    ids are sequential and neither path verifies the caller owns the
+    order, so walking #1001, #1002, ... harvested who bought what
+    for how much. The public view keeps id, status, items, dates,
+    carrier and tracking — what "where is my order?" needs — and
+    drops the customer name, the total, and the internal
+    ``test_order`` marker. The stored record is unchanged.
+    """
+    return {k: v for k, v in order.items() if k not in _PRIVATE_ORDER_FIELDS}
 
 
 def product_summary_text(product: dict[str, Any]) -> str:

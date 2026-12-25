@@ -138,6 +138,29 @@ def test_get_order(api_client):
     assert api_client.get("/orders/9999").status_code == 404
 
 
+def test_public_order_view_drops_customer_and_total(api_client):
+    # Order ids are sequential and nothing verifies the caller owns
+    # the order: GET /orders/{id} and TicketResponse.order must not
+    # hand out the customer name or the order total to whoever walks
+    # #1001, #1002, ... Status/tracking (the actual question) stay.
+    body = api_client.get("/orders/1002").json()
+    assert "customer" not in body
+    assert "total" not in body
+    assert "test_order" not in body
+    assert body["status"] == "shipped"
+    assert body["tracking_number"]
+
+    resp = api_client.post(
+        "/tickets", json={"ticket": "Where is my order #1002?"}
+    )
+    assert resp.status_code == 200
+    ticket = resp.json()
+    assert "customer" not in ticket["order"]
+    assert "total" not in ticket["order"]
+    assert "Order total" not in ticket["reply"]
+    assert all("Order total" not in c["text"] for c in ticket["citations"])
+
+
 def test_get_order_accepts_display_form(api_client):
     # Customers copy "#1002" from their confirmation; the ticket path
     # already accepts it, so the lookup endpoint must too.
@@ -449,7 +472,7 @@ def test_security_headers_on_health(api_client):
 
 
 def test_security_headers_on_ticket_answer(api_client):
-    """Ticket answers carry tracking numbers and totals; they must
+    """Ticket answers carry tracking numbers; they must
     never be stored by a browser or intermediary cache."""
     resp = api_client.post("/tickets", json={"ticket": "Where is my order #1002?"})
     assert resp.status_code == 200

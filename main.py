@@ -69,7 +69,7 @@ from app.graph import build_graph, get_thread_messages, run_ticket, stream_ticke
 from app.llm import make_llm
 from app.memory import get_checkpointer
 from app.retriever import BM25Retriever, chunk_documents, load_documents
-from app.shopdata import ShopData
+from app.shopdata import ShopData, public_order_view
 from app.tools import make_tools
 
 load_dotenv()
@@ -494,7 +494,7 @@ class SecurityHeadersMiddleware:
     """Stamp no-store / nosniff / no-referrer on every response.
 
     Ticket answers and thread history carry customer order data
-    (status, tracking numbers, totals) and the conversation itself,
+    (status, tracking numbers) and the conversation itself,
     so no browser or intermediary cache may store them:
     Cache-Control: no-store. X-Content-Type-Options: nosniff keeps a
     JSON body from being sniffed as HTML if a client renders it in a
@@ -582,7 +582,9 @@ def _to_response(thread_id: str, state: dict[str, Any]) -> TicketResponse:
         escalated=bool(state.get("escalated")),
         refused=refused,
         handoff=state.get("handoff"),
-        order=state.get("order"),
+        order=(
+            public_order_view(order) if order is not None else None
+        ),
         # A refusal is built from no source; never cite for it.
         citations=[] if refused else citations,
         route=state.get("route", ""),
@@ -645,7 +647,7 @@ def get_order_endpoint(order_id: str):
         raise HTTPException(
             status_code=404, detail=f"Order #{normalized} not found"
         )
-    return order
+    return public_order_view(order)
 
 
 @app.get("/products")

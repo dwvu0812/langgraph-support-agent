@@ -30,7 +30,7 @@ def make_tools(shop: ShopData, retriever: BM25Retriever) -> list:
     def lookup_order(order_id: str) -> str:
         """Look up a customer order by its number, e.g. '1002'.
 
-        Returns the order status, items, total, tracking number and
+        Returns the order status, items, tracking number and
         estimated delivery — or that the order was not found.
         Use this whenever the customer asks where their order is.
         """

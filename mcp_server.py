@@ -5,7 +5,7 @@ Protocol (stdio transport), so any MCP client — Claude Desktop, the
 MCP Inspector, another agent — can look up real Cotopaxi orders,
 products and policies without going through the FastAPI service:
 
-- ``lookup_order`` — order status, items, total, tracking (from
+- ``lookup_order`` — order status, items, tracking (from
   ``data/orders.json``).
 - ``search_policy`` — BM25 over the shop docs (returns, shipping, FAQ,
   products).
@@ -67,7 +67,7 @@ _retriever = BM25Retriever(
 def lookup_order(order_id: str) -> str:
     """Look up a customer order by its number, e.g. '1002'.
 
-    Returns the order status, items, total, tracking number and
+    Returns the order status, items, tracking number and
     estimated delivery — or that the order was not found.
     """
     order = _shop.get_order(order_id.strip().lstrip("#"))
