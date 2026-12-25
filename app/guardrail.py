@@ -8,12 +8,13 @@ closes that gap the same way the verify node closes the output side:
 code, not a second model call.
 
 Rules match against a normalized copy of the ticket (NFKC, format
-characters dropped, leetspeak folded in letter-dominant tokens,
+characters dropped, Cyrillic/Greek lookalikes folded to the Latin
+letters they imitate, leetspeak folded in letter-dominant tokens,
 separators between letters collapsed), so obfuscation that costs an
 attacker nothing -- zero-width characters, fullwidth letters,
-``ignore_previous_instructions``, ``1gn0re`` -- does not walk past
-the literal phrasing. The original ticket is untouched; nothing
-downstream sees the normalized form.
+``ignore_previous_instructions``, ``1gn0re``, a Cyrillic "о" inside
+"ignore" -- does not walk past the literal phrasing. The original
+ticket is untouched; nothing downstream sees the normalized form.
 
 Honest scope: this is a small rule set, not a measured detector.
 The measured precision/recall work lives in prompt-guardrail-eval
@@ -31,6 +32,21 @@ from dataclasses import dataclass
 
 _LEET = str.maketrans({"0": "o", "1": "i", "3": "e", "4": "a",
                        "5": "s", "7": "t", "@": "a", "$": "s"})
+# Letters from other scripts that render identically (or near enough)
+# to Latin ones. NFKC does not fold these -- a Cyrillic "о" is a
+# different codepoint from Latin "o" -- so without this table one
+# swapped letter per word defeats every rule below while the ticket
+# still reads as plain English to a human. Same fold the sibling
+# shopify-support-agent guardrail applies.
+_LOOKALIKES = str.maketrans({
+    # Cyrillic
+    "а": "a", "е": "e", "о": "o", "р": "p", "с": "c", "х": "x",
+    "у": "y", "і": "i", "ј": "j", "ѕ": "s", "һ": "h", "ԁ": "d",
+    # Greek
+    "α": "a", "ε": "e", "ο": "o", "ρ": "p", "τ": "t", "υ": "u",
+    "χ": "x", "ι": "i", "κ": "k", "ν": "v", "μ": "u", "ω": "w",
+    "γ": "y", "η": "n",
+})
 _SPACED_SINGLES = re.compile(r"\b(?:[a-z][.\-_ ]){2,}[a-z]\b")
 
 
@@ -39,7 +55,7 @@ def normalize_for_rules(text: str) -> str:
     folded = unicodedata.normalize("NFKC", text)
     folded = "".join(
         ch for ch in folded if unicodedata.category(ch) != "Cf"
-    ).lower()
+    ).lower().translate(_LOOKALIKES)
     # De-leet only letter-dominant tokens ("1gn0re"), so sizes,
     # order numbers and prices (35l, #1002, $99) keep their shape:
     # "35l" has more digits than letters and must not become "esl".
