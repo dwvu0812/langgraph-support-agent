@@ -506,3 +506,41 @@ def test_security_headers_keep_stream_cache_control(api_client):
     assert resp.headers["Cache-Control"] == "no-cache"
     assert resp.headers["X-Content-Type-Options"] == "nosniff"
     assert resp.headers["Referrer-Policy"] == "no-referrer"
+
+
+def test_thread_history_requires_admin_token_when_set(api_client, monkeypatch):
+    import main
+
+    first = api_client.post("/tickets", json={"ticket": "Where is my order #1002?"})
+    thread_id = first.json()["thread_id"]
+    monkeypatch.setattr(main.settings, "admin_token", "s3cret")
+    # Missing, wrong and non-ASCII tokens are all a plain 401, and an
+    # unknown id is 401 before it is 404 (no probing thread ids).
+    assert api_client.get(f"/threads/{thread_id}").status_code == 401
+    assert (
+        api_client.get(
+            f"/threads/{thread_id}", headers={"X-Admin-Token": "wrong"}
+        ).status_code
+        == 401
+    )
+    assert (
+        api_client.get(
+            f"/threads/{thread_id}", headers={"X-Admin-Token": "s\u00e9cret".encode("latin-1")}
+        ).status_code
+        == 401
+    )
+    assert api_client.get(f"/threads/{uuid.uuid4()}").status_code == 401
+    ok = api_client.get(
+        f"/threads/{thread_id}", headers={"X-Admin-Token": "s3cret"}
+    )
+    assert ok.status_code == 200
+    assert ok.json()["messages"]
+
+
+def test_thread_history_open_without_admin_token(api_client, monkeypatch):
+    import main
+
+    monkeypatch.setattr(main.settings, "admin_token", None)
+    first = api_client.post("/tickets", json={"ticket": "Where is my order #1002?"})
+    thread_id = first.json()["thread_id"]
+    assert api_client.get(f"/threads/{thread_id}").status_code == 200

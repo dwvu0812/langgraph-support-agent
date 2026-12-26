@@ -46,6 +46,7 @@ the order from the first turn.
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import math
@@ -61,7 +62,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -164,6 +165,9 @@ class Settings:
         ]
     )
     log_level: str = field(default_factory=lambda: os.getenv("LOG_LEVEL", "INFO"))
+    admin_token: str | None = field(
+        default_factory=lambda: os.getenv("ADMIN_TOKEN") or None
+    )
 
     def __post_init__(self) -> None:
         # A non-positive cap/timeout is an operator error: fail at
@@ -803,9 +807,37 @@ def chat(payload: ChatRequest):
     return _to_response(payload.thread_id, state)
 
 
+def _require_admin(x_admin_token: str | None) -> None:
+    """Gate an operator read behind ADMIN_TOKEN when it is set.
+
+    Thread history is the customer's conversation verbatim, and
+    thread_id is client-chosen (a widget may well send "my-thread"),
+    so an unauthenticated GET /threads/{id} lets anyone who can reach
+    the port read -- or probe for -- other people's tickets by
+    guessing ids. Setting ADMIN_TOKEN for production now closes that
+    read; unset means local/demo mode, where it stays open as before.
+    Same constant-time UTF-8 compare as shopify-support-agent's
+    /admin/docs and agent-observability's trace reads: ``!=`` leaks
+    the matched prefix through timing, and compare_digest on str
+    raises TypeError on a non-ASCII header (a 500 where a wrong token
+    is a plain 401).
+    """
+    if settings.admin_token and not hmac.compare_digest(
+        (x_admin_token or "").encode("utf-8"),
+        settings.admin_token.encode("utf-8"),
+    ):
+        raise HTTPException(status_code=401, detail="Invalid admin token")
+
+
 @app.get("/threads/{thread_id}")
-def get_thread(thread_id: str):
-    """Conversation history for a thread (proves the memory works)."""
+def get_thread(thread_id: str, x_admin_token: str | None = Header(default=None)):
+    """Conversation history for a thread (proves the memory works).
+
+    Requires ``X-Admin-Token`` when ``ADMIN_TOKEN`` is set; the check
+    runs before id validation/existence so thread ids cannot be
+    probed (401, never 404/422, for an unauthenticated caller).
+    """
+    _require_admin(x_admin_token)
     # Same normalization as the POST bodies: a thread created from
     # "  my-thread  " is stored as "my-thread", so a padded GET must
     # find it instead of 404ing on the unstripped checkpoint key.
