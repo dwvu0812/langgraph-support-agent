@@ -103,3 +103,35 @@ def test_make_llm_passes_model_and_timeout(monkeypatch) -> None:
     assert mode == "gemini"
     assert captured["model"] == "gemini-test-model"
     assert captured["timeout"] == 7
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "*",
+        "shop.example.com",
+        "https://shop.example.com/app",
+        "https://user:pass@shop.example.com",
+    ],
+)
+def test_invalid_cors_origins_fail_at_startup(monkeypatch, origin: str) -> None:
+    # Credentialed CORS + "*" is rejected by browsers, and a
+    # schemeless / path-carrying origin never equals an Origin
+    # header: both used to start fine and break the widget silently.
+    monkeypatch.setenv("CORS_ORIGINS", origin)
+    with pytest.raises(ValueError, match="CORS_ORIGINS"):
+        Settings()
+
+
+def test_cors_origins_normalized(monkeypatch) -> None:
+    # The trailing slash people copy from the browser bar is the
+    # one harmless typo: strip it (and duplicates) instead of
+    # failing startup or never matching.
+    monkeypatch.setenv(
+        "CORS_ORIGINS",
+        "https://shop.example.com/, http://localhost:3000,https://shop.example.com",
+    )
+    assert Settings().cors_origins == [
+        "https://shop.example.com",
+        "http://localhost:3000",
+    ]

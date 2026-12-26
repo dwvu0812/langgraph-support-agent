@@ -58,6 +58,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlparse
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Request
@@ -178,6 +179,50 @@ class Settings:
                 raise ValueError(f"{name} must be an integer, got {value!r}")
             if value < 1:
                 raise ValueError(f"{name} must be >= 1, got {value}")
+        # CORS is credentialed (allow_credentials=True below), so a
+        # wildcard origin is never valid here: browsers reject
+        # "*" + credentials, and an operator who sets
+        # CORS_ORIGINS=* for a quick demo gets a silently broken
+        # widget instead of an error naming the knob. The same
+        # silent failure hits origins typed the way people copy
+        # them from a browser bar -- "https://shop.example.com/"
+        # (trailing slash) or "shop.example.com" (no scheme) never
+        # equals an Origin header, which is scheme://host[:port]
+        # with no path. Normalize the harmless trailing slash and
+        # duplicates; reject the rest at startup.
+        if isinstance(self.cors_origins, str) or not isinstance(
+            self.cors_origins, (list, tuple)
+        ):
+            raise ValueError(
+                "cors_origins must be a list of origins, "
+                f"got {self.cors_origins!r}"
+            )
+        normalized: list[str] = []
+        for raw in self.cors_origins:
+            if not isinstance(raw, str):
+                raise ValueError(f"cors_origins entries must be strings, got {raw!r}")
+            origin = raw.strip().removesuffix("/")
+            parsed = urlparse(origin)
+            if (
+                origin == "*"
+                or parsed.scheme not in ("http", "https")
+                or not parsed.netloc
+                or parsed.username
+                or parsed.password
+                or parsed.path
+                or parsed.query
+                or parsed.fragment
+                or any(ch.isspace() for ch in origin)
+                or "*" in parsed.netloc
+            ):
+                raise ValueError(
+                    "CORS_ORIGINS entries must be exact origins like "
+                    "https://shop.example.com (no '*', path, or "
+                    f"credentials), got {raw!r}"
+                )
+            if origin not in normalized:
+                normalized.append(origin)
+        self.cors_origins = normalized
 
 
 settings = Settings()

@@ -154,7 +154,7 @@ model answers the same fact in different words.
 
 | Run | Result |
 | --- | --- |
-| `pytest` (144 tests) | **144 passed** |
+| `pytest` (149 tests) | **149 passed** |
 | Offline latency bench — keyword agent, 5 passes over the 28 eval tickets (150 turns, follow-ups counted separately), 17/12 | **median 6.61 ms, p95 8.67 ms, max 10.06 ms per ticket** (`scripts/bench.py`; deterministic path only — triage/routing/retrieval/verify, no LLM call; machine-dependent, order-of-magnitude) |
 | Offline eval — keyword agent, no key | **28/28 = 100%** (16/12 heading rerank closed the last miss, `del-dia-accent` — see below; was 27/28) |
 | Live eval, in-process — Gemini `gemini-3.5-flash-lite`, 25 tickets | **22/25 = 88%** (3 correct replies, scorer-phrasing misses — see below; fixed after) |
@@ -371,7 +371,7 @@ docs/                   faq.md, products.md, returns.md, shipping.md, warranty.m
 scripts/eval.py         28-ticket eval (offline / --live / --url)
 scripts/bench.py        offline per-ticket latency bench (median/p95/max, nearest-rank)
 scripts/eval_cases.json Eval set (fact + citation + intent + escalation per case)
-tests/                  144 tests: guardrail (8 synthetic attacks blocked with named rule, 6 benign neighbours pass, blocked ticket spends zero LLM calls), tools, retriever, graph (routing/retry/memory), API, rate limit (sliding window, honest Retry-After, stale-IP pruning), settings (env config actually wired: ticket cap, model, LLM timeout; non-integer env knobs fail at startup naming the variable), shopdata (30-product catalog shape, out-of-stock set, find_products exact-first), MCP server (7 tests incl. stdio end-to-end)
+tests/                  149 tests: guardrail (8 synthetic attacks blocked with named rule, 6 benign neighbours pass, blocked ticket spends zero LLM calls), tools, retriever, graph (routing/retry/memory), API, rate limit (sliding window, honest Retry-After, stale-IP pruning), settings (env config actually wired: ticket cap, model, LLM timeout; non-integer env knobs fail at startup naming the variable; CORS origins validated at startup — no wildcard with credentialed CORS, trailing slash normalized), shopdata (30-product catalog shape, out-of-stock set, find_products exact-first), MCP server (7 tests incl. stdio end-to-end)
 Dockerfile              python:3.12-slim, $PORT, healthcheck, non-root user
 entrypoint.sh           uvicorn on ${PORT:-8000}
 docker-compose.yml      THREADS_DB volume, docs/data read-only mounts
