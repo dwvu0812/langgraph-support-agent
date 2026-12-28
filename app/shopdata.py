@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,30 @@ _ORDER_PATTERNS = [
     re.compile(r"#(\d{3,})"),
     re.compile(r"\border\s*#?\s*(\d{3,})", re.IGNORECASE),
 ]
+
+
+def _normalize_name(text: str) -> str:
+    """Fold a product name / question to how customers actually type it.
+
+    Catalog names carry punctuation customers drop: "Coraza Suitcase -
+    Carry On" is typed "Coraza Suitcase Carry On", "T-Shirt" as
+    "T Shirt", "Men's" as "Mens", "Del Día" as "Del Dia", "Mt." as
+    "Mt". Matching on the raw lowercased name made those questions
+    find *no* product (7 of 30 catalog names when hyphens become
+    spaces) — the tool then told the customer the product does not
+    exist. Apostrophes are removed, not spaced, so "men's" and "mens"
+    fold to the same token; every other punctuation mark becomes a
+    space on both sides, so "1.5L" still matches "1.5L" ("1 5l").
+    Same accent folding the retriever already does (app/retriever.py).
+    """
+    folded = (
+        unicodedata.normalize("NFKD", text)
+        .encode("ascii", "ignore")
+        .decode("ascii")
+        .lower()
+        .replace("'", "")
+    )
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", folded).split())
 
 
 def extract_order_id(text: str) -> str | None:
@@ -66,16 +91,18 @@ class ShopData:
         """Products whose name (or its first three words) appears in text.
 
         Exact full-name matches rank before short-name matches: two
-        products can share a three-word prefix ("Coraza Suitcase -"
-        is the start of both the Carry On and the Medium Checked), and
+        products can share a three-word prefix ("Coraza Suitcase"
+        starts both the Carry On and the Medium Checked), and
         without this the earlier catalog entry wins even when the
-        question names the other product exactly.
+        question names the other product exactly. Both sides are
+        normalized first (see ``_normalize_name``), so the exact
+        match survives the punctuation customers actually type.
         """
-        haystack = text.lower()
+        haystack = _normalize_name(text)
         exact: list[dict[str, Any]] = []
         short: list[dict[str, Any]] = []
         for product in self.products:
-            name = product["name"].lower()
+            name = _normalize_name(product["name"])
             if name in haystack:
                 exact.append(product)
             elif " ".join(name.split()[:3]) in haystack:

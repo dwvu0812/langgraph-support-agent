@@ -18,13 +18,19 @@ def test_catalog_has_30_products_3_out_of_stock(shop):
 
 
 def test_find_products_finds_new_products(shop):
-    # Short-name matching is intentionally fuzzy: "Coraza Suitcase -"
-    # is the first three words of both Coraza suitcases, so both
-    # match and the exact one must rank first.
+    # Normalized, the three-word prefix carries the distinguishing
+    # word ("coraza suitcase medium" vs "coraza suitcase carry"), so
+    # naming one suitcase exactly no longer drags its sibling along.
     found = shop.find_products("How much is the Coraza Suitcase - Medium Checked?")
-    assert found[0]["name"] == "Coraza Suitcase - Medium Checked"
+    assert [p["name"] for p in found] == ["Coraza Suitcase - Medium Checked"]
     assert found[0]["price"] == 258.75
-    assert "Coraza Suitcase - Carry On" in [p["name"] for p in found]
+    # Short-name matching is still fuzzy where the prefix really is
+    # shared: both Encima pullovers answer to the bare prefix.
+    found = shop.find_products("How much is the Encima Fleece Pullover?")
+    assert {p["name"] for p in found} == {
+        "Encima Fleece Pullover - Men's",
+        "Encima Fleece Pullover - Women's",
+    }
     found = shop.find_products("Is the Allpa X 1.5L Hip Pack in stock?")
     assert found[0]["name"] == "Allpa X 1.5L Hip Pack"
     assert found[0]["in_stock"] is False
@@ -41,3 +47,60 @@ def test_product_summary_never_invents_quantity(shop):
     text = product_summary_text(allpa)
     assert "out of stock" in text
     assert "left" not in text
+
+
+def test_find_products_matches_names_typed_without_dashes(shop):
+    # Customers drop the catalog's punctuation: "Coraza Suitcase -
+    # Carry On" is typed without the dash, "T-Shirt" as "T Shirt".
+    # Raw substring matching found no product at all for these, so
+    # the tool told the customer the product does not exist.
+    found = shop.find_products("How much is the Coraza Suitcase Carry On?")
+    assert found[0]["name"] == "Coraza Suitcase - Carry On"
+    found = shop.find_products("How much is the Coraza Suitcase Medium Checked?")
+    assert found[0]["name"] == "Coraza Suitcase - Medium Checked"
+    found = shop.find_products("Pulso Tech T Shirt Mens price?")
+    assert found[0]["name"] == "Pulso Tech T-Shirt - Men's"
+    found = shop.find_products("Solta Long Sleeve Sun Shirt Mens price?")
+    assert found[0]["name"] == "Solta Long-Sleeve Sun Shirt - Men's"
+
+
+def test_find_products_apostropheless_womens_ranks_before_mens(shop):
+    # The sharp case: "Encima Fleece Pullover Womens" used to miss
+    # the exact match for both Encima pullovers and fall back to the
+    # shared three-word prefix, so the Men's came first in catalog
+    # order and the tool quoted the wrong product first.
+    found = shop.find_products("Encima Fleece Pullover Womens price?")
+    assert found[0]["name"] == "Encima Fleece Pullover - Women's"
+
+
+def test_find_products_matches_accentless_and_periodless_names(shop):
+    found = shop.find_products("Is the Tasra 26L Travel Pack Del Dia in stock?")
+    assert found[0]["name"] == "Tasra 26L Travel Pack - Del Día"
+    found = shop.find_products("Mt Cotopaxi T Shirt Womens price?")
+    assert found[0]["name"] == "Mt. Cotopaxi T-Shirt - Women's"
+    # The decimal in a size is punctuation on both sides, so the
+    # exact typed form still matches.
+    found = shop.find_products("Is the Allpa X 1.5L Hip Pack in stock?")
+    assert found[0]["name"] == "Allpa X 1.5L Hip Pack"
+
+
+def test_find_products_every_catalog_name_typed_plainly_ranks_first(shop):
+    # Whole-catalog sweep: strip accents, apostrophes and periods,
+    # turn hyphens into spaces — the way the name gets typed into a
+    # chat box — and the named product must still rank first.
+    # Before normalization 7 of 30 names failed the hyphen variant
+    # alone.
+    import unicodedata
+
+    for product in shop.products:
+        typed = (
+            unicodedata.normalize("NFKD", product["name"])
+            .encode("ascii", "ignore")
+            .decode("ascii")
+            .replace("'", "")
+            .replace("-", " ")
+        )
+        # "Mt." -> "Mt", but keep the decimal in "1.5L" as typed.
+        typed = typed.replace("Mt.", "Mt")
+        found = shop.find_products(f"How much is the {typed}?")
+        assert found and found[0]["name"] == product["name"], typed
