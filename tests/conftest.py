@@ -12,6 +12,10 @@ Gemini implementation, but deterministically:
   - ``tool_call_first``: the first draft asks the agent to call
     ``get_product_info`` — proves the ReAct loop (draft -> tools ->
     draft) works.
+  - ``empty_first_draft`` / ``always_empty_draft``: the draft carries
+    no text at all, like a safety-blocked Gemini candidate — proves
+    an empty draft fails verification and retries instead of being
+    dressed up with citation tags and passing.
 """
 
 from __future__ import annotations
@@ -41,10 +45,14 @@ class FakeLLM:
         fail_first_draft: bool = False,
         always_fail_draft: bool = False,
         tool_call_first: bool = False,
+        empty_first_draft: bool = False,
+        always_empty_draft: bool = False,
     ) -> None:
         self.fail_first_draft = fail_first_draft
         self.always_fail_draft = always_fail_draft
         self.tool_call_first = tool_call_first
+        self.empty_first_draft = empty_first_draft
+        self.always_empty_draft = always_empty_draft
         self.draft_calls = 0
         self.triage_calls = 0
 
@@ -66,6 +74,10 @@ class FakeLLM:
                     }
                 ],
             )
+        if self.always_empty_draft or (
+            self.empty_first_draft and self.draft_calls == 1
+        ):
+            return AIMessage(content="   ")
         if self.always_fail_draft:
             return AIMessage(content="Your order is on its way.")
         if self.fail_first_draft and self.draft_calls == 1:

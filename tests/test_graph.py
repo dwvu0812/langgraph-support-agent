@@ -164,6 +164,48 @@ def test_retry_cap_is_respected(tools, shop, retriever):
     assert state["draft"]  # still returns a draft, flagged unverified
 
 
+def test_empty_draft_retries_instead_of_passing_on_citations(tools, shop, retriever):
+    # A safety-blocked Gemini candidate carries no text parts, so the
+    # draft is whitespace. Citations used to be appended anyway,
+    # turning it into " [docs/returns.md] [docs/faq.md]" — non-empty
+    # to verify's strip() check, so it PASSED and the customer got
+    # bare source tags as the reply. Now the empty draft fails
+    # verification and the retry loop asks again.
+    llm = FakeLLM(empty_first_draft=True)
+    graph = build_graph(llm, tools, shop, retriever, checkpointer=MemorySaver())
+    state = run_ticket(
+        graph,
+        "Can I return a jacket I bought two weeks ago, and how long until my refund arrives?",
+        "t-empty-retry",
+    )
+    assert llm.draft_calls == 2  # empty draft, then a real one
+    assert state["retries"] == 1
+    assert state["verification"]["passed"] is True
+    assert "60 days" in state["draft"]
+    history = get_thread_messages(graph, "t-empty-retry")
+    assert history[-1] == {"role": "assistant", "content": state["draft"]}
+
+
+def test_always_empty_draft_ends_unverified_not_citation_tags(tools, shop, retriever):
+    # Retries exhausted on empty drafts: the reply stays empty and
+    # flagged unverified — never citation tags dressed up as an
+    # answer, and never refused=true (the model said nothing; it did
+    # not refuse).
+    llm = FakeLLM(always_empty_draft=True)
+    graph = build_graph(llm, tools, shop, retriever, checkpointer=MemorySaver())
+    state = run_ticket(
+        graph,
+        "Can I return a jacket I bought two weeks ago?",
+        "t-empty-always",
+    )
+    assert llm.draft_calls == 2  # first draft + one retry, then cap
+    assert state["retries"] == 2  # MAX_DRAFT_RETRIES
+    assert state["draft"].strip() == ""
+    assert state["verification"]["passed"] is False
+    assert "draft is empty" in state["verification"]["issues"]
+    assert state["refused"] is False
+
+
 def test_draft_tool_call_loop(tools, shop, retriever):
     llm = FakeLLM(tool_call_first=True)
     graph = build_graph(llm, tools, shop, retriever, checkpointer=MemorySaver())

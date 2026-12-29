@@ -246,7 +246,18 @@ def build_graph(llm: AgentLLM, tools: list, shop: ShopData, retriever: BM25Retri
             state_with_snippets = cast(
                 AgentState, dict(state, policy_snippets=snippets)
             )
-            text = _append_citations(text, state_with_snippets)
+            # Never dress up a non-reply with citations. An empty
+            # draft (a safety-blocked Gemini candidate carries no
+            # text parts) became " [docs/returns.md]" once citations
+            # were appended — non-empty to verify's strip() check, so
+            # it passed verification and the customer got bare source
+            # tags as the reply. A tool-calling draft is not the
+            # reply either; its citations belong on the final draft
+            # written after the tool results come back. Leaving both
+            # untouched lets verify fail the empty draft ("draft is
+            # empty") and the retry loop ask the model again.
+            if text.strip() and not getattr(result, "tool_calls", None):
+                text = _append_citations(text, state_with_snippets)
         else:
             snippets = []
         cited = AIMessage(
