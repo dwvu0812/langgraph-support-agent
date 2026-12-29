@@ -77,7 +77,13 @@ _REFUSAL_MARKERS = (
     "outside what i can help",
 )
 
-_TRACKING_RE = re.compile(r"\d{10,}")
+# Tracking numbers are not always digits: UPS ids are alphanumeric
+# ("1Z999AA10123456784"). A digits-only scan extracted the numeric tail
+# ("10123456784"), compared it against the full id, and failed every
+# correct UPS draft — two wasted retries, then a correct answer shipped
+# flagged unverified. Match the whole token instead: 10+ alphanumerics
+# containing at least one digit (so long plain words never match).
+_TRACKING_RE = re.compile(r"\b(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{10,}\b")
 
 
 def is_refusal(intent: str, draft: str) -> bool:
@@ -285,7 +291,7 @@ def build_graph(llm: AgentLLM, tools: list, shop: ShopData, retriever: BM25Retri
                 )
             tracking = order.get("tracking_number")
             for number in _TRACKING_RE.findall(draft):
-                if tracking and number != str(tracking):
+                if tracking and number.upper() != str(tracking).upper():
                     issues.append(
                         f"draft contains tracking number {number}, but the "
                         f"real one is {tracking}"

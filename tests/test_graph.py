@@ -28,6 +28,49 @@ def test_order_status_path(graph):
     assert state["refused"] is False
 
 
+def test_ups_alphanumeric_tracking_passes_verify(graph):
+    # UPS tracking ids are alphanumeric ("1Z999AA10123456784"), not
+    # digits. Verify used to scan for 10+ digit runs, extract the
+    # numeric tail, and fail every correct UPS draft against the full
+    # id — retries exhausted, correct answer flagged unverified.
+    for order_id, tracking in (
+        ("1001", "1Z999AA10123456784"),  # delivered
+        ("1005", "1Z999AA10123456790"),  # shipped
+    ):
+        state = run_ticket(
+            graph, f"Where is my order #{order_id}?", f"t-ups-{order_id}"
+        )
+        assert tracking in state["draft"]
+        assert state["verification"]["passed"] is True
+        assert state["retries"] == 0
+
+
+def test_hallucinated_ups_tracking_still_fails_verify(tools, shop, retriever):
+    # The alphanumeric scan must not become a free pass: a made-up UPS
+    # id is still a wrong tracking number.
+    from langchain_core.messages import AIMessage
+
+    class WrongTrackingLLM(FakeLLM):
+        def draft(self, state):
+            self.draft_calls += 1
+            return AIMessage(
+                content=(
+                    "Order #1005 has shipped. "
+                    "Tracking: UPS 1Z000XX00000000000."
+                )
+            )
+
+    graph = build_graph(
+        WrongTrackingLLM(), tools, shop, retriever, checkpointer=MemorySaver()
+    )
+    state = run_ticket(graph, "Where is my order #1005?", "t-ups-wrong")
+    assert state["verification"]["passed"] is False
+    assert any(
+        "1Z000XX00000000000" in issue
+        for issue in state["verification"]["issues"]
+    )
+
+
 def test_unknown_order_answers_not_found(graph):
     state = run_ticket(graph, "Where is my order #9999?", "t-unknown")
     assert state["intent"] == "order_status"
