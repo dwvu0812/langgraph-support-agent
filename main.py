@@ -586,7 +586,20 @@ def _client_ip(request: Request) -> str:
 
 @app.middleware("http")
 async def rate_limit_middleware(request: Request, call_next):
-    if request.url.path not in ("/tickets", "/tickets/stream", "/chat"):
+    # Only POST does work on these paths, so only POST counts. This
+    # middleware wraps CORS, so filtering by path alone charged the
+    # browser's OPTIONS preflight as a ticket hit: every widget
+    # message cost two hits (effective limit halved), and once a
+    # customer was limited the preflight itself got a CORS-less 429
+    # the browser surfaces as a CORS error, hiding the honest
+    # Retry-After. Wrong-method requests (GET /tickets) likewise
+    # burned quota on a 405. Mirrors BodySizeLimitMiddleware above
+    # and the same fix in vietnamese-rag-chatbot/shopify-support-agent.
+    if request.method != "POST" or request.url.path not in (
+        "/tickets",
+        "/tickets/stream",
+        "/chat",
+    ):
         return await call_next(request)
     client_ip = _client_ip(request)
     retry_after = _check_rate_limit(client_ip)

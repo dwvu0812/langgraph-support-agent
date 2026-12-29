@@ -126,3 +126,52 @@ def test_trusted_proxy_malformed_forwarded_falls_back_to_peer(
         headers={"X-Forwarded-For": "still-not-an-ip"},
     )
     assert resp.status_code == 429
+
+
+def test_cors_preflight_does_not_burn_quota(api_client):
+    # The rate limiter wraps CORS and filtered by path only, so the
+    # browser's OPTIONS preflight counted as a ticket hit: every
+    # widget message cost two hits against the limit, and once a
+    # customer was limited the preflight itself got a CORS-less 429
+    # the browser reports as a CORS error instead of the real
+    # Retry-After. Preflights must pass free, limited or not.
+    preflight = {
+        "Origin": "http://localhost:3000",
+        "Access-Control-Request-Method": "POST",
+    }
+    for _ in range(5):
+        resp = api_client.options("/tickets", headers=preflight)
+        assert resp.status_code == 200
+        assert resp.headers["access-control-allow-origin"] == (
+            "http://localhost:3000"
+        )
+    # Bucket untouched: the full allowance of 3 POSTs still works.
+    for _ in range(3):
+        resp = api_client.post(
+            "/tickets", json={"ticket": "Where is order #1002?"}
+        )
+        assert resp.status_code == 200
+    resp = api_client.post(
+        "/tickets", json={"ticket": "Where is order #1002?"}
+    )
+    assert resp.status_code == 429
+    # Even while limited, the preflight succeeds so the browser can
+    # send the real request and read the honest 429.
+    resp = api_client.options("/tickets", headers=preflight)
+    assert resp.status_code == 200
+    assert resp.headers["access-control-allow-origin"] == (
+        "http://localhost:3000"
+    )
+
+
+def test_wrong_method_does_not_burn_quota(api_client):
+    # GET on a POST-only path is a 405 that never reaches the graph;
+    # it must not consume the allowance real tickets need.
+    for path in ("/tickets", "/tickets/stream", "/chat"):
+        for _ in range(3):
+            assert api_client.get(path).status_code == 405
+    for _ in range(3):
+        resp = api_client.post(
+            "/tickets", json={"ticket": "Where is order #1002?"}
+        )
+        assert resp.status_code == 200
