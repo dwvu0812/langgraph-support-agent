@@ -528,31 +528,47 @@ async def request_id_middleware(request: Request, call_next):
 
 _rate_lock = threading.Lock()
 _rate_hits: dict[str, list[float]] = {}
+# Order lookups get their own bucket: GET /orders/{id} is
+# unauthenticated and ids are sequential, so without a limit anyone
+# could walk 1001, 1002, ... and harvest every order's status and
+# tracking number (the public view already drops customer/total).
+# A separate bucket means an enumeration probe cannot lock a
+# customer out of filing tickets, and ticket traffic cannot lock
+# them out of checking their own order. Same knob, same window.
+# shopify-support-agent closed this earlier (d4aeb56); this repo's
+# limiter only covered the POST paths.
+_order_rate_hits: dict[str, list[float]] = {}
 _RATE_WINDOW_SECONDS = 60.0
 
 
-def _check_rate_limit(client_ip: str, now: float | None = None) -> int | None:
+def _check_rate_limit(
+    client_ip: str,
+    now: float | None = None,
+    hits_by_ip: dict[str, list[float]] | None = None,
+) -> int | None:
     """Record a hit for ``client_ip``; return Retry-After seconds if limited.
 
     Sliding 60s window. Returns ``None`` when the request is allowed.
     When limited, the value is the real time until the oldest hit leaves
     the window (not a flat 60), so clients retry as early as allowed.
     Stale IPs are pruned on every check, keeping the dict bounded by the
-    clients active inside the current window.
+    clients active inside the current window. ``hits_by_ip`` selects
+    the bucket (tickets by default, order lookups separately).
     """
+    bucket = _rate_hits if hits_by_ip is None else hits_by_ip
     now = time.monotonic() if now is None else now
     with _rate_lock:
-        for ip in list(_rate_hits):
-            fresh = [t for t in _rate_hits[ip] if now - t < _RATE_WINDOW_SECONDS]
+        for ip in list(bucket):
+            fresh = [t for t in bucket[ip] if now - t < _RATE_WINDOW_SECONDS]
             if fresh:
-                _rate_hits[ip] = fresh
+                bucket[ip] = fresh
             else:
-                del _rate_hits[ip]
-        hits = _rate_hits.get(client_ip, [])
+                del bucket[ip]
+        hits = bucket.get(client_ip, [])
         if len(hits) >= settings.rate_limit_per_minute:
             return max(1, math.ceil(_RATE_WINDOW_SECONDS - (now - hits[0])))
         hits.append(now)
-        _rate_hits[client_ip] = hits
+        bucket[client_ip] = hits
         return None
 
 
@@ -595,14 +611,22 @@ async def rate_limit_middleware(request: Request, call_next):
     # Retry-After. Wrong-method requests (GET /tickets) likewise
     # burned quota on a 405. Mirrors BodySizeLimitMiddleware above
     # and the same fix in vietnamese-rag-chatbot/shopify-support-agent.
-    if request.method != "POST" or request.url.path not in (
+    path = request.url.path
+    if request.method == "POST" and path in (
         "/tickets",
         "/tickets/stream",
         "/chat",
     ):
+        bucket = _rate_hits
+    elif request.method in ("GET", "HEAD") and path.startswith("/orders/"):
+        # HEAD runs the same lookup as GET, so it counts too --
+        # otherwise it is a free enumeration probe. Invalid ids
+        # count as well: probing which ids exist is the attack.
+        bucket = _order_rate_hits
+    else:
         return await call_next(request)
     client_ip = _client_ip(request)
-    retry_after = _check_rate_limit(client_ip)
+    retry_after = _check_rate_limit(client_ip, hits_by_ip=bucket)
     if retry_after is not None:
         return JSONResponse(
             status_code=429,

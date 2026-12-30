@@ -14,9 +14,11 @@ import main as app_main
 @pytest.fixture(autouse=True)
 def clean_rate_state(monkeypatch):
     app_main._rate_hits.clear()
+    app_main._order_rate_hits.clear()
     monkeypatch.setattr(app_main.settings, "rate_limit_per_minute", 3)
     yield
     app_main._rate_hits.clear()
+    app_main._order_rate_hits.clear()
 
 
 def test_allows_up_to_the_limit_then_blocks():
@@ -175,3 +177,48 @@ def test_wrong_method_does_not_burn_quota(api_client):
             "/tickets", json={"ticket": "Where is order #1002?"}
         )
         assert resp.status_code == 200
+
+
+def test_order_lookup_is_rate_limited(api_client):
+    # GET /orders/{id} is unauthenticated and ids are sequential:
+    # unlimited, anyone walks 1001, 1002, ... harvesting status and
+    # tracking for every order. It must 429 like the ticket paths.
+    for order_id in (1001, 1002, 1003):
+        assert api_client.get(f"/orders/{order_id}").status_code == 200
+    resp = api_client.get("/orders/1004")
+    assert resp.status_code == 429
+    assert 1 <= int(resp.headers["Retry-After"]) <= 60
+    # Probing a nonexistent/invalid id counts too -- finding which
+    # ids exist is the enumeration itself.
+    assert api_client.get("/orders/9999").status_code == 429
+
+
+def test_order_bucket_is_independent_from_tickets(api_client):
+    # Separate buckets: exhausting order lookups must not lock the
+    # customer out of filing a ticket, and vice versa.
+    for _ in range(3):
+        assert api_client.get("/orders/1002").status_code == 200
+    assert api_client.get("/orders/1002").status_code == 429
+    resp = api_client.post(
+        "/tickets", json={"ticket": "Where is order #1002?"}
+    )
+    assert resp.status_code == 200
+
+
+def test_order_preflight_and_wrong_method_are_free(api_client):
+    # Only GET/HEAD do the lookup. A preflight or a POST (405) must
+    # not burn the allowance, mirroring the ticket paths.
+    preflight = {
+        "Origin": "http://localhost:3000",
+        "Access-Control-Request-Method": "GET",
+    }
+    for _ in range(5):
+        assert (
+            api_client.options("/orders/1002", headers=preflight).status_code
+            == 200
+        )
+        assert api_client.post("/orders/1002").status_code == 405
+    for _ in range(3):
+        assert api_client.get("/orders/1002").status_code == 200
+    # HEAD runs the same lookup, so it is not a free probe either.
+    assert api_client.head("/orders/1002").status_code == 429
