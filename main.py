@@ -216,6 +216,34 @@ class Settings:
                 "TRUST_PROXY_HEADERS must be a boolean, "
                 f"got {self.trust_proxy_headers!r}"
             )
+        # LOG_LEVEL is documented in .env.example but was passed
+        # straight to logger.setLevel: a typo ("VERBOSE", "INF0"),
+        # an empty value, or padding copied from a dashboard
+        # (" DEBUG ") crashed startup with logging's "Unknown
+        # level" naming no knob, so the operator could not tell
+        # which setting was wrong. Normalize case/padding (the
+        # harmless variants) and reject the rest here, naming
+        # LOG_LEVEL. WARN/FATAL are logging's own aliases.
+        if not isinstance(self.log_level, str):
+            raise TypeError(
+                f"LOG_LEVEL must be a string, got {self.log_level!r}"
+            )
+        level = self.log_level.strip().upper()
+        if level not in (
+            "CRITICAL",
+            "FATAL",
+            "ERROR",
+            "WARNING",
+            "WARN",
+            "INFO",
+            "DEBUG",
+            "NOTSET",
+        ):
+            raise ValueError(
+                "LOG_LEVEL must be one of CRITICAL, ERROR, WARNING, "
+                f"INFO, DEBUG, got {self.log_level!r}"
+            )
+        self.log_level = level
         # CORS is credentialed (allow_credentials=True below), so a
         # wildcard origin is never valid here: browsers reject
         # "*" + credentials, and an operator who sets

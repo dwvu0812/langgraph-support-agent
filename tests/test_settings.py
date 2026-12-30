@@ -171,3 +171,22 @@ def test_trust_proxy_headers_direct_non_bool_fails(value) -> None:
     # spoofing while the operator believes it is off.
     with pytest.raises(TypeError, match="TRUST_PROXY_HEADERS"):
         Settings(trust_proxy_headers=value)
+
+
+# LOG_LEVEL was passed straight to logger.setLevel, so a typo
+# crashed startup with logging's "Unknown level" naming no knob.
+@pytest.mark.parametrize("raw", ["VERBOSE", "INF0", ""])
+def test_invalid_log_level_env_fails_naming_variable(monkeypatch, raw) -> None:
+    monkeypatch.setenv("LOG_LEVEL", raw)
+    with pytest.raises(ValueError, match="LOG_LEVEL"):
+        Settings()
+
+
+@pytest.mark.parametrize(
+    "raw,expected", [(" debug ", "DEBUG"), ("warn", "WARN")]
+)
+def test_log_level_normalized(monkeypatch, raw, expected) -> None:
+    # Case/padding are the harmless variants people copy from a
+    # dashboard; normalize instead of crashing on them.
+    monkeypatch.setenv("LOG_LEVEL", raw)
+    assert Settings().log_level == expected
