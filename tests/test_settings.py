@@ -190,3 +190,39 @@ def test_log_level_normalized(monkeypatch, raw, expected) -> None:
     # dashboard; normalize instead of crashing on them.
     monkeypatch.setenv("LOG_LEVEL", raw)
     assert Settings().log_level == expected
+
+
+# Padding copied from a dashboard must not turn a blank secret into
+# a set one: whitespace-only GEMINI_API_KEY reported mode "gemini"
+# while every call failed auth, and whitespace-only ADMIN_TOKEN
+# locked the operator out of /threads (no header can match it).
+@pytest.mark.parametrize(
+    "env,attr", [("GEMINI_API_KEY", "gemini_api_key"), ("ADMIN_TOKEN", "admin_token")]
+)
+def test_whitespace_only_secret_env_is_unset(monkeypatch, env, attr) -> None:
+    monkeypatch.setenv(env, "   ")
+    assert getattr(Settings(), attr) is None
+
+
+@pytest.mark.parametrize(
+    "env,attr", [("GEMINI_API_KEY", "gemini_api_key"), ("ADMIN_TOKEN", "admin_token")]
+)
+def test_padded_secret_env_is_stripped(monkeypatch, env, attr) -> None:
+    monkeypatch.setenv(env, "  s3cret  ")
+    assert getattr(Settings(), attr) == "s3cret"
+
+
+def test_blank_gemini_model_env_fails_naming_variable(monkeypatch) -> None:
+    monkeypatch.setenv("GEMINI_MODEL", "  ")
+    with pytest.raises(ValueError, match="GEMINI_MODEL"):
+        Settings()
+
+
+def test_padded_gemini_model_env_is_stripped(monkeypatch) -> None:
+    monkeypatch.setenv("GEMINI_MODEL", " gemini-test-model ")
+    assert Settings().gemini_model == "gemini-test-model"
+
+
+def test_load_gemini_key_strips_padding(monkeypatch) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "  fake-key  ")
+    assert llm_module.load_gemini_key() == "fake-key"

@@ -288,6 +288,25 @@ class Settings:
             if origin not in normalized:
                 normalized.append(origin)
         self.cors_origins = normalized
+        # Secrets/model copied from a dashboard often carry padding.
+        # A whitespace-only GEMINI_API_KEY is truthy, so the agent
+        # reported mode "gemini" (and /ready "ok") while every LLM
+        # call failed auth; a whitespace-only ADMIN_TOKEN locked
+        # the operator out of /threads (HTTP strips header padding,
+        # so no header value can ever match it); a padded token or
+        # model name simply never matches. Strip padding, treat
+        # blank secrets as unset, and reject a blank model naming
+        # the knob instead of failing obscurely at the provider.
+        for name in ("gemini_api_key", "admin_token"):
+            value = getattr(self, name)
+            if value is not None and not isinstance(value, str):
+                raise TypeError(f"{name} must be a string, got {value!r}")
+            setattr(self, name, value.strip() or None if value else None)
+        if not isinstance(self.gemini_model, str) or not self.gemini_model.strip():
+            raise ValueError(
+                f"GEMINI_MODEL must not be blank, got {self.gemini_model!r}"
+            )
+        self.gemini_model = self.gemini_model.strip()
 
 
 settings = Settings()

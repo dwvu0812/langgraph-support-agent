@@ -312,7 +312,9 @@ class KeywordAgentLLM:
 
 def load_gemini_key() -> str | None:
     """Return a Gemini API key/surrogate, or None when unavailable."""
-    key = os.getenv("GEMINI_API_KEY") or None
+    # Strip dashboard padding: a whitespace-only key is truthy and
+    # would select gemini mode while every call fails auth.
+    key = (os.getenv("GEMINI_API_KEY") or "").strip() or None
     if key:
         return key
     try:
