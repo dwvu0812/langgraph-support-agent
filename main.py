@@ -445,7 +445,7 @@ class HealthResponse(BaseModel):
 
 
 class ReadyResponse(BaseModel):
-    status: str  # "ok" (gemini) or "degraded" (keyword fallback)
+    status: str  # "ok" (gemini + retrieval) or "degraded"
     mode: str
     retrieval_available: bool
 
@@ -782,7 +782,19 @@ def health():
 @app.get("/ready", response_model=ReadyResponse)
 def ready():
     retrieval_available = bool(_retriever and _retriever.available())
-    status = "ok" if _agent_mode == "gemini" else "degraded"
+    # "ok" needs both halves: the LLM and policy retrieval. With a
+    # key but an empty/broken docs index the agent still drafts,
+    # but policy answers come back uncited -- reporting "ok" told
+    # an orchestrator trusting the status field that a citation-
+    # less instance was fully ready. HTTP stays 200: degraded is a
+    # state to surface, and keyword mode already reports it that
+    # way. (vietnamese-rag-chatbot closed the same gap this
+    # morning; this repo's status still keyed on mode alone.)
+    status = (
+        "ok"
+        if _agent_mode == "gemini" and retrieval_available
+        else "degraded"
+    )
     return ReadyResponse(
         status=status, mode=_agent_mode, retrieval_available=retrieval_available
     )

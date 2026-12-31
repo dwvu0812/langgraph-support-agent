@@ -18,6 +18,47 @@ def test_ready_reports_degraded_without_key(api_client):
     assert body["retrieval_available"] is True
 
 
+def test_ready_ok_needs_gemini_and_retrieval(api_client):
+    import main as app_main
+
+    app_main._agent_mode = "gemini"
+    resp = api_client.get("/ready")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["mode"] == "gemini"
+    assert body["retrieval_available"] is True
+
+
+def test_ready_degraded_when_gemini_but_no_retriever(api_client):
+    import main as app_main
+
+    app_main._agent_mode = "gemini"
+    app_main._retriever = None
+    resp = api_client.get("/ready")
+    # Degraded is a state to surface, not a failure: HTTP stays 200.
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "degraded"
+    assert body["retrieval_available"] is False
+
+
+def test_ready_degraded_when_retrieval_unavailable(api_client):
+    import main as app_main
+
+    class EmptyRetriever:
+        def available(self):
+            return False
+
+    app_main._agent_mode = "gemini"
+    app_main._retriever = EmptyRetriever()
+    resp = api_client.get("/ready")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "degraded"
+    assert body["retrieval_available"] is False
+
+
 def test_create_ticket_order(api_client):
     resp = api_client.post("/tickets", json={"ticket": "Where is my order #1002?"})
     assert resp.status_code == 200
