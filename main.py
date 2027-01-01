@@ -793,12 +793,18 @@ def _to_response(thread_id: str, state: dict[str, Any]) -> TicketResponse:
 # ---------------------------------------------------------------------------
 
 
-@app.get("/health", response_model=HealthResponse)
+# HEAD is declared explicitly on every read route: current
+# FastAPI/Starlette no longer auto-adds it to @app.get routes
+# (verified in agent-observability this morning: HEAD 405), so
+# health probes, caches and link checkers using HEAD got a 405
+# from routes that exist. api_route with both methods keeps the
+# handler -- and its auth/rate-limit behaviour -- identical.
+@app.api_route("/health", methods=["GET", "HEAD"], response_model=HealthResponse)
 def health():
     return HealthResponse(status="ok", mode=_agent_mode)
 
 
-@app.get("/ready", response_model=ReadyResponse)
+@app.api_route("/ready", methods=["GET", "HEAD"], response_model=ReadyResponse)
 def ready():
     retrieval_available = bool(_retriever and _retriever.available())
     # "ok" needs both halves: the LLM and policy retrieval. With a
@@ -844,7 +850,7 @@ def _normalize_order_id(order_id: str) -> str:
     return cleaned.lstrip("0") or "0"
 
 
-@app.get("/orders/{order_id}")
+@app.api_route("/orders/{order_id}", methods=["GET", "HEAD"])
 def get_order_endpoint(order_id: str):
     """Look up one order by id. 404 when the order does not exist."""
     normalized = _normalize_order_id(order_id)
@@ -856,7 +862,7 @@ def get_order_endpoint(order_id: str):
     return public_order_view(order)
 
 
-@app.get("/products")
+@app.api_route("/products", methods=["GET", "HEAD"])
 def list_products():
     return get_shop().products
 
@@ -986,7 +992,7 @@ def _require_admin(x_admin_token: str | None) -> None:
         raise HTTPException(status_code=401, detail="Invalid admin token")
 
 
-@app.get("/threads/{thread_id}")
+@app.api_route("/threads/{thread_id}", methods=["GET", "HEAD"])
 def get_thread(thread_id: str, x_admin_token: str | None = Header(default=None)):
     """Conversation history for a thread (proves the memory works).
 
