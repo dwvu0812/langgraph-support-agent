@@ -36,6 +36,38 @@ def test_find_products_finds_new_products(shop):
     assert found[0]["in_stock"] is False
 
 
+def test_get_order_accepts_the_id_as_customers_and_the_llm_write_it(shop):
+    # "#1002" is how the confirmation shows it and how the triage
+    # prompt exemplifies it; the graph lookup used that value raw
+    # and reported a real order as not found. Padding, a space
+    # after '#', leading zeros and the "order 1002" phrasing are
+    # the same order.
+    for written in ("1002", "#1002", "# 1002", " 1002 ", "01002", "order 1002"):
+        order = shop.get_order(written)
+        assert order is not None and order["id"] == "1002", written
+
+
+def test_get_order_unknown_or_unusable_id_is_none(shop):
+    assert shop.get_order("9999") is None
+    assert shop.get_order("#9999") is None
+    assert shop.get_order(None) is None
+    assert shop.get_order("") is None
+    assert shop.get_order("   ") is None
+    assert shop.get_order("not-an-order") is None
+
+
+def test_triage_order_id_is_canonicalized_at_the_schema():
+    # State, the handoff packet and the not-found draft all read
+    # this value; a raw '#1002' rendered there as '##1002'.
+    from app.state import TriageResult
+
+    base = {"intent": "order_status", "urgency": "normal", "reason": "x"}
+    assert TriageResult(**base, order_id="#1002").order_id == "1002"
+    assert TriageResult(**base, order_id=" 01002 ").order_id == "1002"
+    assert TriageResult(**base, order_id="").order_id is None
+    assert TriageResult(**base, order_id=None).order_id is None
+
+
 def test_find_products_returns_nothing_for_invented_product(shop):
     assert shop.find_products("How much is the Quantum 99X Tent?") == []
 

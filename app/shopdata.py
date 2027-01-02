@@ -63,6 +63,36 @@ def extract_order_id(text: str) -> str | None:
     return None
 
 
+def normalize_order_id(value: str | None) -> str | None:
+    """Canonical order id, or None when there is no usable id.
+
+    The id reaches the lookup from four directions that do not agree
+    on its shape: the customer copies "#1002" off the confirmation,
+    the triage LLM is prompted with that same '#1002' example while
+    its schema asks for '1002', the tool/MCP caller passes whatever
+    the model typed, and the HTTP path segment may be padded or
+    zero-prefixed. The endpoint and the tools each stripped the '#'
+    on their own, but the graph's lookup node used the triage value
+    raw -- so a triage result of "#1002" (or "01002") looked up a
+    key that cannot exist and the customer was told their real
+    order was not found. One canonical form here, used by every
+    caller: padding and a leading '#' dropped, "order 1002" reduced
+    to its digits, leading zeros dropped (display ids carry none).
+    ASCII digits only -- ``str.isdigit`` also accepts e.g.
+    Arabic-Indic digits, which would form a key that never matches.
+    """
+    if value is None:
+        return None
+    cleaned = str(value).strip().removeprefix("#").strip()
+    if not cleaned:
+        return None
+    if not (cleaned.isascii() and cleaned.isdigit()):
+        cleaned = extract_order_id(cleaned) or ""
+        if not cleaned:
+            return None
+    return cleaned.lstrip("0") or "0"
+
+
 class ShopData:
     """Orders + products loaded from ``data/*.json`` (cached in memory)."""
 
@@ -83,9 +113,13 @@ class ShopData:
         return json.loads(path.read_text(encoding="utf-8"))
 
     def get_order(self, order_id: str | None) -> dict[str, Any] | None:
-        if order_id is None:
+        # Canonicalize at the lookup itself so no caller (graph
+        # node, tool, MCP server, endpoint) can miss a real order
+        # by handing over "#1002" instead of "1002".
+        normalized = normalize_order_id(order_id)
+        if normalized is None:
             return None
-        return self.orders.get(str(order_id))
+        return self.orders.get(normalized)
 
     def find_products(self, text: str) -> list[dict[str, Any]]:
         """Products whose name (or its first three words) appears in text.

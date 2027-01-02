@@ -13,8 +13,10 @@ from typing import Annotated, Any, Literal
 
 from langchain_core.messages import BaseMessage
 from langgraph.graph.message import add_messages
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing_extensions import TypedDict
+
+from .shopdata import normalize_order_id
 
 # The five things a support ticket can be. Triage must pick exactly one.
 INTENTS = (
@@ -52,6 +54,17 @@ class TriageResult(BaseModel):
         "conversation history, e.g. '1002'. Null when there is none.",
     )
     reason: str = Field(description="One sentence: why this intent.")
+
+    @field_validator("order_id")
+    @classmethod
+    def order_id_is_canonical(cls, value: str | None) -> str | None:
+        # The triage prompt shows '#1002' as the example while this
+        # schema asks for '1002', so the model may return either --
+        # plus padding or leading zeros. Canonicalize at the schema
+        # boundary so state, the handoff packet and the not-found
+        # draft ("Order #...") never carry a raw '#1002' (which
+        # rendered as '##1002'), and a blank id means no id.
+        return normalize_order_id(value)
 
 
 class PolicySnippet(TypedDict):
